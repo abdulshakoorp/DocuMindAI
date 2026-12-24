@@ -1,0 +1,73 @@
+@page "/account/login"
+@layout AccountLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@attribute [EnableRateLimiting("auth")]
+@using DocuMind.Application.Abstractions
+@using DocuMind.Infrastructure.Identity
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.Extensions.Options
+@inject SignInManager<ApplicationUser> SignIn
+@inject NavigationManager Navigation
+@inject IAuditLog Audit
+@inject IOptionsSnapshot<AuthOptions> Auth
+
+<PageTitle>Sign in · DocuMind</PageTitle>
+<h1>Sign in</h1>
+<ErrorAlert Message="@_error" />
+<EditForm Model="Input" FormName="login" OnValidSubmit="SignInAsync" method="post" class="form">
+    <DataAnnotationsValidator />
+    <label>Email <InputText type="email" class="input" autocomplete="username" required @bind-Value="Input.Email" /></label>
+    <label>Password <InputText type="password" class="input" autocomplete="current-password" required @bind-Value="Input.Password" /></label>
+    <label class="check"><InputCheckbox @bind-Value="Input.RememberMe" /> <span>Keep me signed in on this device</span></label>
+    <ValidationSummary />
+    <button type="submit" class="button primary block">Sign in</button>
+</EditForm>
+@if (Auth.Value.AllowRegistration)
+{
+    <p>New here? <a href="/account/register">Create an account</a></p>
+}
+
+@code {
+    private string? _error;
+
+    [SupplyParameterFromForm]
+    private InputModel Input { get; set; } = default!;
+
+    protected override void OnInitialized() => Input ??= new InputModel();
+
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    private async Task SignInAsync()
+    {
+        var result = await SignIn.PasswordSignInAsync(Input.Email, Input.Password, Input.RememberMe, lockoutOnFailure: true);
+        if (result.Succeeded)
+        {
+            var user = await SignIn.UserManager.FindByNameAsync(Input.Email);
+            Audit.Record("user.signed-in", user?.Id);
+            Navigation.NavigateTo(LocalUrl(ReturnUrl));
+            return;
+        }
+        Audit.Record(result.IsLockedOut ? "user.locked-out" : "user.sign-in-failed", null, succeeded: false);
+        // The same message whether or not the account exists.
+        _error = result.IsLockedOut
+            ? "Too many failed attempts. Wait 10 minutes and try again."
+            : "The email or password is incorrect.";
+    }
+
+    /// <summary>Only paths inside this site are accepted, so a crafted link cannot send a user elsewhere after signing in.</summary>
+    internal static string LocalUrl(string? url) =>
+        url is { Length: > 0 } && url[0] == '/' && (url.Length == 1 || (url[1] != '/' && url[1] != '\\')) && !url.Any(char.IsControl) ? url : "/";
+
+    private sealed class InputModel
+    {
+        [System.ComponentModel.DataAnnotations.Required, System.ComponentModel.DataAnnotations.EmailAddress]
+        public string Email { get; set; } = "";
+
+        [System.ComponentModel.DataAnnotations.Required]
+        public string Password { get; set; } = "";
+
+        public bool RememberMe { get; set; }
+    }
+}

@@ -1,0 +1,153 @@
+@inherits UserComponentBase
+@inject ConversationService Conversations
+@inject KnowledgeBaseService KnowledgeBases
+@inject UiState Ui
+@inject NavigationManager Navigation
+
+<nav class="sidebar" aria-label="Main">
+    <a class="brand" href="/"><img src="favicon.svg" alt="" width="24" height="24" /> DocuMind</a>
+    <a class="button primary block" href="/">New chat</a>
+
+    <details class="kb-picker" open>
+        <summary>Knowledge bases <span class="count">@Ui.SelectedKnowledgeBaseIds.Count of @_knowledgeBases.Count</span></summary>
+        @if (_knowledgeBases.Count == 0)
+        {
+            <p class="hint">None yet. <a href="/knowledge-bases">Create one</a></p>
+        }
+        @foreach (var kb in _knowledgeBases)
+        {
+            <label class="check">
+                <input type="checkbox" checked="@Ui.SelectedKnowledgeBaseIds.Contains(kb.Id)" @onchange="e => Toggle(kb.Id, (bool)e.Value!)" />
+                <span>@kb.Name</span>
+            </label>
+        }
+    </details>
+
+    <input type="search" class="input" placeholder="Search chats" aria-label="Search chats" @bind="_search" @bind:event="oninput" @bind:after="ReloadConversationsAsync" />
+
+    <ul class="history">
+        @foreach (var item in _conversations)
+        {
+            <li @key="item.Id" class="@(IsCurrent(item.Id) ? "current" : null)">
+                @if (_renamingId == item.Id)
+                {
+                    <form @onsubmit="RenameAsync">
+                        <input class="input" aria-label="Chat title" maxlength="120" @bind="_newTitle" />
+                        <button type="submit" class="icon-button" aria-label="Save title">✓</button>
+                        <button type="button" class="icon-button" aria-label="Cancel" @onclick="() => _renamingId = null">✕</button>
+                    </form>
+                }
+                else
+                {
+                    <a href="/c/@item.Id" title="@item.Title">@item.Title</a>
+                    <button type="button" class="icon-button" aria-label="Rename chat" title="Rename" @onclick="() => StartRename(item)">✎</button>
+                    <button type="button" class="icon-button" aria-label="Delete chat" title="Delete" @onclick="() => DeleteAsync(item)">🗑</button>
+                }
+            </li>
+        }
+        @if (_conversations.Count == 0)
+        {
+            <li class="hint">@(string.IsNullOrWhiteSpace(_search) ? "No chats yet." : "No chats match.")</li>
+        }
+    </ul>
+    <ErrorAlert Message="@Error" />
+
+    <div class="nav-links">
+        <NavLink href="/knowledge-bases">Document library</NavLink>
+        <NavLink href="/settings">Settings</NavLink>
+        <NavLink href="/usage">Usage</NavLink>
+        <a href="/account/profile">Profile</a>
+        <button type="button" class="link" data-action="toggle-theme">Light / dark</button>
+        <button type="button" class="link" data-action="logout">Sign out</button>
+    </div>
+</nav>
+<ConfirmDialog @ref="_confirm" />
+
+@code {
+    private IReadOnlyList<KnowledgeBaseView> _knowledgeBases = [];
+    private IReadOnlyList<ConversationSummary> _conversations = [];
+    private ConfirmDialog _confirm = default!;
+    private string? _search;
+    private Guid? _renamingId;
+    private string _newTitle = "";
+
+    protected override async Task LoadAsync()
+    {
+        Ui.SelectionChanged += Refresh;
+        Ui.ConversationsChanged += ReloadConversations;
+        Ui.KnowledgeBasesChanged += ReloadKnowledgeBases;
+        Navigation.LocationChanged += OnLocationChanged;
+        _knowledgeBases = await KnowledgeBases.ListAsync(UserId, Leaving);
+        _conversations = await Conversations.ListAsync(UserId, _search, ct: Leaving);
+        if (!Ui.SelectionInitialized)
+        {
+            // Until the user chooses otherwise, everything is searched.
+            Ui.Select(_knowledgeBases.Select(k => k.Id));
+        }
+    }
+
+    private bool IsCurrent(Guid id) => Navigation.Uri.EndsWith($"/c/{id}", StringComparison.OrdinalIgnoreCase);
+
+    private void Toggle(Guid id, bool selected) =>
+        Ui.Select(selected ? Ui.SelectedKnowledgeBaseIds.Append(id) : Ui.SelectedKnowledgeBaseIds.Where(k => k != id));
+
+    private Task ReloadConversationsAsync() => RunAsync(async () => _conversations = await Conversations.ListAsync(UserId, _search, ct: Leaving));
+
+    private void StartRename(ConversationSummary item)
+    {
+        _renamingId = item.Id;
+        _newTitle = item.Title;
+    }
+
+    private async Task RenameAsync()
+    {
+        if (_renamingId is { } id && await RunAsync(() => Conversations.RenameAsync(UserId, id, _newTitle, Leaving)))
+        {
+            _renamingId = null;
+            await ReloadConversationsAsync();
+        }
+    }
+
+    private async Task DeleteAsync(ConversationSummary item)
+    {
+        if (!await _confirm.AskAsync("Delete this chat?", $"\"{item.Title}\" and its messages will be permanently deleted.", "Delete"))
+        {
+            return;
+        }
+        await RunAsync(() => Conversations.DeleteAsync(UserId, item.Id, Leaving));
+        await ReloadConversationsAsync();
+        if (IsCurrent(item.Id))
+        {
+            Navigation.NavigateTo("/");
+        }
+    }
+
+    private void Refresh() => InvokeAsync(StateHasChanged);
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => Refresh();
+
+    private void ReloadConversations() => InvokeAsync(async () =>
+    {
+        await ReloadConversationsAsync();
+        StateHasChanged();
+    });
+
+    private void ReloadKnowledgeBases() => InvokeAsync(async () =>
+    {
+        await RunAsync(async () => _knowledgeBases = await KnowledgeBases.ListAsync(UserId, Leaving));
+        var existing = Ui.SelectedKnowledgeBaseIds.Where(id => _knowledgeBases.Any(k => k.Id == id)).ToList();
+        if (existing.Count != Ui.SelectedKnowledgeBaseIds.Count)
+        {
+            Ui.Select(existing);
+        }
+        StateHasChanged();
+    });
+
+    protected override void Dispose(bool disposing)
+    {
+        Ui.SelectionChanged -= Refresh;
+        Ui.ConversationsChanged -= ReloadConversations;
+        Ui.KnowledgeBasesChanged -= ReloadKnowledgeBases;
+        Navigation.LocationChanged -= OnLocationChanged;
+    }
+}

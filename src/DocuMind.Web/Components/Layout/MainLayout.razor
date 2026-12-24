@@ -1,0 +1,40 @@
+@inherits LayoutComponentBase
+@inject NavigationManager Navigation
+@implements IDisposable
+
+<div class="shell @(_menuOpen ? "menu-open" : null)">
+    <Sidebar />
+    <button type="button" class="scrim" aria-label="Close menu" @onclick="() => _menuOpen = false"></button>
+    <div class="main">
+        <header class="topbar">
+            <button type="button" class="icon-button" aria-label="Open menu" @onclick="() => _menuOpen = true">☰</button>
+            <span class="brand">DocuMind</span>
+        </header>
+        <ErrorBoundary @ref="_boundary">
+            <ChildContent>@Body</ChildContent>
+            <ErrorContent>
+                <div class="page">
+                    <div class="alert error" role="alert">
+                        This page ran into a problem. <button type="button" class="link" @onclick="() => _boundary?.Recover()">Try again</button>
+                    </div>
+                </div>
+            </ErrorContent>
+        </ErrorBoundary>
+    </div>
+</div>
+
+@code {
+    private ErrorBoundary? _boundary;
+    private bool _menuOpen;
+
+    protected override void OnInitialized() => Navigation.LocationChanged += OnLocationChanged;
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        _menuOpen = false;
+        _boundary?.Recover();
+        InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose() => Navigation.LocationChanged -= OnLocationChanged;
+}

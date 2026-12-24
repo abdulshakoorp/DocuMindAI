@@ -1,0 +1,14 @@
+**/bin/
+**/obj/
+**/App_Data/
+**/TestResults/
+.git/
+.vs/
+.idea/
+.claude/
+.env
+*.pfx
+tests/
+docs/
+samples/
+README.md

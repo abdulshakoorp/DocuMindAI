@@ -1,0 +1,16 @@
+<span class="badge @Css">@Label</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public DocumentStatus Status { get; set; }
+
+    private string Label => Status == DocumentStatus.Completed ? "Ready" : Status.ToString();
+
+    private string Css => Status switch
+    {
+        DocumentStatus.Completed => "good",
+        DocumentStatus.Failed => "bad",
+        DocumentStatus.Cancelled => "muted",
+        _ => "busy",
+    };
+}

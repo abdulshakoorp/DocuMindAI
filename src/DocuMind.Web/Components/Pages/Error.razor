@@ -1,0 +1,19 @@
+@page "/error"
+@layout AccountLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+
+<PageTitle>Something went wrong · DocuMind</PageTitle>
+<h1>Something went wrong</h1>
+<p>The problem has been logged. Try again, and if it keeps happening, quote this reference when checking the logs:</p>
+<p><code>@_reference</code></p>
+<p><a class="button primary" href="/">Go to DocuMind</a></p>
+
+@code {
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private string? _reference;
+
+    protected override void OnInitialized() => _reference = System.Diagnostics.Activity.Current?.TraceId.ToString() ?? HttpContext?.TraceIdentifier;
+}

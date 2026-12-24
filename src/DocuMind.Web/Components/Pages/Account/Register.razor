@@ -1,0 +1,85 @@
+@page "/account/register"
+@layout AccountLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@attribute [EnableRateLimiting("auth")]
+@using System.ComponentModel.DataAnnotations
+@using DocuMind.Application.Abstractions
+@using DocuMind.Infrastructure.Identity
+@using Microsoft.AspNetCore.Identity
+@using Microsoft.Extensions.Options
+@inject UserManager<ApplicationUser> Users
+@inject SignInManager<ApplicationUser> SignIn
+@inject NavigationManager Navigation
+@inject IAuditLog Audit
+@inject IOptionsSnapshot<AuthOptions> Auth
+
+<PageTitle>Create an account · DocuMind</PageTitle>
+<h1>Create an account</h1>
+@if (!Auth.Value.AllowRegistration)
+{
+    <p class="alert warn">Registration is turned off on this installation.</p>
+}
+else
+{
+    @foreach (var error in _errors)
+    {
+        <ErrorAlert Message="@error" />
+    }
+    <EditForm Model="Input" FormName="register" OnValidSubmit="RegisterAsync" method="post" class="form">
+        <DataAnnotationsValidator />
+        <label>Email <InputText type="email" class="input" autocomplete="username" required @bind-Value="Input.Email" /></label>
+        <label>Name (optional) <InputText class="input" autocomplete="name" maxlength="100" @bind-Value="Input.DisplayName" /></label>
+        <label>
+            Password
+            <InputText type="password" class="input" autocomplete="new-password" required minlength="12" @bind-Value="Input.Password" />
+            <span class="hint">At least 12 characters.</span>
+        </label>
+        <label>Repeat password <InputText type="password" class="input" autocomplete="new-password" required @bind-Value="Input.ConfirmPassword" /></label>
+        <ValidationSummary />
+        <button type="submit" class="button primary block">Create account</button>
+    </EditForm>
+}
+<p>Already have an account? <a href="/account/login">Sign in</a></p>
+
+@code {
+    private IReadOnlyList<string> _errors = [];
+
+    [SupplyParameterFromForm]
+    private InputModel Input { get; set; } = default!;
+
+    protected override void OnInitialized() => Input ??= new InputModel();
+
+    private async Task RegisterAsync()
+    {
+        if (!Auth.Value.AllowRegistration)
+        {
+            return;
+        }
+        var user = new ApplicationUser { UserName = Input.Email.Trim(), Email = Input.Email.Trim(), DisplayName = string.IsNullOrWhiteSpace(Input.DisplayName) ? null : Input.DisplayName.Trim() };
+        var result = await Users.CreateAsync(user, Input.Password);
+        if (!result.Succeeded)
+        {
+            _errors = result.Errors.Where(e => e.Code != "DuplicateUserName").Select(e => e.Description).ToList();
+            return;
+        }
+        Audit.Record("user.registered", user.Id);
+        await SignIn.SignInAsync(user, isPersistent: false);
+        Navigation.NavigateTo("/");
+    }
+
+    private sealed class InputModel
+    {
+        [Required, EmailAddress, StringLength(256)]
+        public string Email { get; set; } = "";
+
+        [StringLength(100)]
+        public string? DisplayName { get; set; }
+
+        [Required, StringLength(200, MinimumLength = 12, ErrorMessage = "The password needs at least 12 characters.")]
+        public string Password { get; set; } = "";
+
+        [Required, Compare(nameof(Password), ErrorMessage = "The passwords do not match.")]
+        public string ConfirmPassword { get; set; } = "";
+    }
+}

@@ -1,0 +1,91 @@
+@page "/knowledge-bases"
+@inherits UserComponentBase
+@inject KnowledgeBaseService Service
+@inject UiState Ui
+
+<PageTitle>Document library · DocuMind</PageTitle>
+
+<div class="page">
+    <h1>Document library</h1>
+    <p class="lead">A knowledge base is a set of documents that are searched together. Choose which ones a chat uses in the menu.</p>
+    <ErrorAlert Message="@Error" />
+
+    <form class="card form" @onsubmit="SaveAsync">
+        <h2>@(_editingId is null ? "New knowledge base" : "Edit knowledge base")</h2>
+        <label>Name <input class="input" maxlength="100" required placeholder="For example: ERP Docs" @bind="_name" /></label>
+        <label>Description (optional) <input class="input" maxlength="500" @bind="_description" /></label>
+        <div class="row">
+            <button type="submit" class="button primary">@(_editingId is null ? "Create" : "Save")</button>
+            @if (_editingId != null)
+            {
+                <button type="button" class="button" @onclick="Reset">Cancel</button>
+            }
+        </div>
+    </form>
+
+    @if (_items is { Count: 0 })
+    {
+        <p class="hint">You have no knowledge bases yet.</p>
+    }
+    <ul class="cards">
+        @foreach (var item in _items ?? [])
+        {
+            <li class="card" @key="item.Id">
+                <h2><a href="/knowledge-bases/@item.Id">@item.Name</a></h2>
+                @if (item.Description != null)
+                {
+                    <p>@item.Description</p>
+                }
+                <p class="hint">@item.DocumentCount documents, @item.SearchableCount ready to search</p>
+                <div class="row">
+                    <a class="button" href="/knowledge-bases/@item.Id">Open</a>
+                    <button type="button" class="button" @onclick="() => Edit(item)">Rename</button>
+                    <button type="button" class="button danger-outline" @onclick="() => DeleteAsync(item)">Delete</button>
+                </div>
+            </li>
+        }
+    </ul>
+</div>
+<ConfirmDialog @ref="_confirm" />
+
+@code {
+    private IReadOnlyList<KnowledgeBaseView>? _items;
+    private ConfirmDialog _confirm = default!;
+    private Guid? _editingId;
+    private string _name = "";
+    private string? _description;
+
+    protected override async Task LoadAsync() => _items = await Service.ListAsync(UserId, Leaving);
+
+    private async Task SaveAsync()
+    {
+        if (await RunAsync(() => Service.SaveAsync(UserId, _editingId, _name, _description, Leaving)))
+        {
+            Reset();
+            await ReloadAsync();
+        }
+    }
+
+    private void Edit(KnowledgeBaseView item) => (_editingId, _name, _description) = (item.Id, item.Name, item.Description);
+
+    private void Reset() => (_editingId, _name, _description) = (null, "", null);
+
+    private async Task DeleteAsync(KnowledgeBaseView item)
+    {
+        var message = $"\"{item.Name}\" and its {item.DocumentCount} documents, including their files and search index, will be permanently deleted.";
+        if (await _confirm.AskAsync("Delete this knowledge base?", message, "Delete"))
+        {
+            // Not cancelled when leaving the page: a deletion that has started should finish.
+            await RunAsync(() => Service.DeleteAsync(UserId, item.Id));
+            await ReloadAsync();
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        var error = Error;
+        await RunAsync(LoadAsync);
+        Error ??= error;
+        Ui.NotifyKnowledgeBasesChanged();
+    }
+}

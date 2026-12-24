@@ -1,0 +1,25 @@
+# Optional: run document processing in its own container.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.worker.yml up --build
+#
+# Both containers must share the data volume, because SQLite is a file. Keep them on the same machine:
+# SQLite's locking is not reliable on network file systems.
+services:
+  web:
+    environment:
+      Processing__RunInWebProcess: "false"
+
+  worker:
+    build:
+      context: .
+      args:
+        PROJECT: DocuMind.Worker
+        RUNTIME: runtime
+    image: documind-worker
+    restart: unless-stopped
+    environment:
+      Processing__MaxConcurrency: ${DOCUMIND_WORKER_CONCURRENCY:-2}
+      KeyProtection__CertificatePath: ${DOCUMIND_KEY_CERT_PATH:-}
+      KeyProtection__CertificatePassword: ${DOCUMIND_KEY_CERT_PASSWORD:-}
+    volumes:
+      - documind-data:/data

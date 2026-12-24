@@ -1,0 +1,16 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+TestResults/
+# Runtime data: database, uploaded files, encryption keys, logs
+App_Data/
+*.db
+*.db-shm
+*.db-wal
+# Secrets
+.env
+appsettings.*.local.json
+*.pfx
+.claude/settings.local.json

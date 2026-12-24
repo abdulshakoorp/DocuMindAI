@@ -1,0 +1,261 @@
+@page "/settings"
+@inherits UserComponentBase
+@inject ProviderSettingsService Providers
+@inject PreferencesService Preferences
+
+<PageTitle>Settings · DocuMind</PageTitle>
+
+<div class="page">
+    <h1>Settings</h1>
+    <ErrorAlert Message="@Error" />
+    @if (_notice != null)
+    {
+        <div class="alert good" role="status">@_notice</div>
+    }
+
+    <h2>AI providers</h2>
+    <p class="alert info">
+        Your questions, and the passages of your documents that are relevant to them, are sent to the provider you configure here.
+        Whole documents are sent once, in pieces, to create the search index. Whether the provider keeps this data, and for how long,
+        is decided by your agreement with that provider, not by DocuMind. Check its data-retention terms before uploading sensitive material.
+    </p>
+
+    @if (_providers is { Count: 0 })
+    {
+        <p class="hint">No provider yet. Add one below to start.</p>
+    }
+    <ul class="cards">
+        @foreach (var provider in _providers ?? [])
+        {
+            <li class="card" @key="provider.Id">
+                <h3>@provider.Name</h3>
+                <dl class="facts">
+                    <dt>Provider</dt><dd>@ProviderName(provider.Provider)</dd>
+                    <dt>Data is sent to</dt><dd>@(provider.Endpoint ?? "https://api.openai.com/v1")</dd>
+                    <dt>API key</dt><dd><code>@provider.MaskedApiKey</code></dd>
+                    <dt>Chat model</dt>
+                    <dd>
+                        @(provider.ChatModel ?? "Not set")
+                        @if (provider.ChatModel != null)
+                        {
+                            <span class="badge @StatusCss(provider.ChatStatus)">@provider.ChatStatus</span>
+                        }
+                        @if (provider.IsDefaultChat)
+                        {
+                            <span class="badge muted">Used for answers</span>
+                        }
+                    </dd>
+                    <dt>Embedding model</dt>
+                    <dd>
+                        @(provider.EmbeddingModel ?? "Not set")
+                        @if (provider.EmbeddingModel != null)
+                        {
+                            <span class="badge @StatusCss(provider.EmbeddingStatus)">@provider.EmbeddingStatus</span>
+                        }
+                        @if (provider.IsDefaultEmbedding)
+                        {
+                            <span class="badge muted">Used for search</span>
+                        }
+                    </dd>
+                </dl>
+                @if (provider.LastTestMessage != null)
+                {
+                    <p class="test-result">@provider.LastTestMessage<br /><span class="hint">Tested @Format.Date(provider.LastTestedAtUtc!.Value)</span></p>
+                }
+                @if (_models?.ProviderId == provider.Id)
+                {
+                    <p class="hint">@ModelCheck(provider)</p>
+                    <details><summary>@_models.Names.Count models available to this key</summary><p class="model-list">@string.Join(", ", _models.Names)</p></details>
+                }
+                <div class="row">
+                    <button type="button" class="button primary" disabled="@_working" @onclick="() => TestAsync(provider)">@(_testingId == provider.Id ? "Testing…" : "Test connection")</button>
+                    <button type="button" class="button" disabled="@_working" @onclick="() => ListModelsAsync(provider)">Check models</button>
+                    <button type="button" class="button" @onclick="() => Edit(provider)">Edit</button>
+                    <button type="button" class="button danger-outline" @onclick="() => DeleteAsync(provider)">Delete</button>
+                </div>
+            </li>
+        }
+    </ul>
+
+    <form class="card form" @onsubmit="SaveProviderAsync" autocomplete="off">
+        <h3>@(_form.Id is null ? "Add a provider" : "Edit provider")</h3>
+        <label>Name <input class="input" maxlength="100" required placeholder="For example: My OpenAI key" @bind="_form.Name" /></label>
+        <label>
+            Provider
+            <select class="input" @bind="_form.Provider">
+                <option value="@AiProviderKind.OpenAI">OpenAI</option>
+                <option value="@AiProviderKind.AzureOpenAI">Azure OpenAI</option>
+                <option value="@AiProviderKind.OpenAICompatible">OpenAI-compatible endpoint</option>
+            </select>
+        </label>
+        @if (_form.Provider != AiProviderKind.OpenAI)
+        {
+            <label>
+                Endpoint
+                <input class="input" type="url" maxlength="500" required @bind="_form.Endpoint"
+                       placeholder="@(_form.Provider == AiProviderKind.AzureOpenAI ? "https://your-resource.openai.azure.com" : "https://api.example.com/v1")" />
+                <span class="hint">Only hosts allowed by the administrator can be used.@(_form.Provider == AiProviderKind.AzureOpenAI ? " For Azure, use deployment names as model names." : "")</span>
+            </label>
+        }
+        <label>
+            API key
+            <input class="input" type="password" maxlength="500" autocomplete="new-password" required="@(_form.Id is null)" @bind="_form.ApiKey"
+                   placeholder="@(_form.Id is null ? "" : "Leave empty to keep the saved key")" />
+            <span class="hint">Stored encrypted. It is never shown again after saving.</span>
+        </label>
+        <div class="grid-2">
+            <label>Chat model <input class="input" maxlength="200" placeholder="For example: gpt-4o-mini" @bind="_form.ChatModel" /></label>
+            <label>Embedding model <input class="input" maxlength="200" placeholder="For example: text-embedding-3-small" @bind="_form.EmbeddingModel" /></label>
+            <label>Max answer tokens <input class="input" type="number" min="16" max="200000" required @bind="_form.MaxOutputTokens" /></label>
+            <label>Temperature <input class="input" type="number" min="0" max="2" step="0.1" placeholder="Model default" @bind="_form.Temperature" /></label>
+        </div>
+        <label class="check"><input type="checkbox" @bind="_form.IsDefaultChat" /> <span>Use this chat model for answers</span></label>
+        <label class="check"><input type="checkbox" @bind="_form.IsDefaultEmbedding" /> <span>Use this embedding model for search</span></label>
+        <p class="hint">
+            The embedding model is optional. Without one, documents are searched by keywords only. Adding or changing it does not convert
+            existing documents: reprocess them to search with the new model.
+        </p>
+        <details>
+            <summary>Prices for cost estimates (optional)</summary>
+            <p class="hint">US dollars per million tokens. Leave empty to use the built-in price list, which may be out of date.</p>
+            <div class="grid-2">
+                <label>Chat input <input class="input" type="number" min="0" step="any" @bind="_form.ChatInputPrice" /></label>
+                <label>Chat output <input class="input" type="number" min="0" step="any" @bind="_form.ChatOutputPrice" /></label>
+                <label>Embedding <input class="input" type="number" min="0" step="any" @bind="_form.EmbeddingPrice" /></label>
+            </div>
+        </details>
+        <div class="row">
+            <button type="submit" class="button primary">Save</button>
+            @if (_form.Id != null)
+            {
+                <button type="button" class="button" @onclick="() => _form = new ProviderInput()">Cancel</button>
+            }
+        </div>
+    </form>
+
+    <h2>Search and answers</h2>
+    <form class="card form" @onsubmit="SavePreferencesAsync">
+        <div class="grid-2">
+            <label>Sources per answer <input class="input" type="number" min="1" max="50" required @bind="_preferences.TopK" /></label>
+            <label>Token budget for sources <input class="input" type="number" min="500" max="200000" required @bind="_preferences.ContextTokenBudget" /></label>
+            <label>Token budget for chat history <input class="input" type="number" min="0" max="100000" required @bind="_preferences.HistoryTokenBudget" /></label>
+            <label>Minimum similarity (0 to 1) <input class="input" type="number" min="0" max="1" step="0.01" required @bind="_preferences.MinSimilarity" /></label>
+            <label>Chunk size in tokens <input class="input" type="number" min="100" max="2000" required @bind="_preferences.ChunkSizeTokens" /></label>
+            <label>Chunk overlap in tokens <input class="input" type="number" min="0" max="1000" required @bind="_preferences.ChunkOverlapTokens" /></label>
+        </div>
+        <p class="hint">Chunk settings apply to documents processed from now on.</p>
+        <label class="check">
+            <input type="checkbox" @bind="_preferences.AllowGeneralKnowledge" />
+            <span>In new chats, allow answers from general knowledge when the documents have none. Such answers are always labelled.</span>
+        </label>
+        <div class="row"><button type="submit" class="button primary">Save</button></div>
+    </form>
+</div>
+<ConfirmDialog @ref="_confirm" />
+
+@code {
+    private sealed record ModelList(Guid ProviderId, IReadOnlyList<string> Names);
+
+    private IReadOnlyList<ProviderView>? _providers;
+    private ProviderInput _form = new();
+    private UserPreferences _preferences = new();
+    private ConfirmDialog _confirm = default!;
+    private ModelList? _models;
+    private Guid? _testingId;
+    private string? _notice;
+    private bool _working;
+
+    protected override async Task LoadAsync()
+    {
+        _providers = await Providers.ListAsync(UserId, Leaving);
+        _preferences = await Preferences.GetAsync(UserId, Leaving);
+        if (_providers.Count > 0)
+        {
+            _form = new ProviderInput { IsDefaultChat = false, IsDefaultEmbedding = false };
+        }
+    }
+
+    private static string ProviderName(AiProviderKind kind) => kind switch
+    {
+        AiProviderKind.AzureOpenAI => "Azure OpenAI",
+        AiProviderKind.OpenAICompatible => "OpenAI-compatible",
+        _ => "OpenAI",
+    };
+
+    private static string StatusCss(CapabilityStatus status) => status switch
+    {
+        CapabilityStatus.Working => "good",
+        CapabilityStatus.Failed => "bad",
+        _ => "muted",
+    };
+
+    private string ModelCheck(ProviderView provider)
+    {
+        var missing = new[] { provider.ChatModel, provider.EmbeddingModel }.Where(m => m != null && !_models!.Names.Contains(m, StringComparer.OrdinalIgnoreCase)).ToList();
+        return missing.Count == 0
+            ? "The configured models are available to this key."
+            : $"Not in this key's model list: {string.Join(", ", missing)}. Azure lists base models rather than deployments, so use Test connection to be sure.";
+    }
+
+    private async Task SaveProviderAsync()
+    {
+        _notice = null;
+        if (await RunAsync(() => Providers.SaveAsync(UserId, _form, Leaving)))
+        {
+            _notice = "Provider saved. Test the connection to confirm that the key and models work.";
+            _models = null;
+            await ReloadAsync();
+        }
+    }
+
+    private void Edit(ProviderView p)
+    {
+        _notice = null;
+        _form = new ProviderInput
+        {
+            Id = p.Id, Name = p.Name, Provider = p.Provider, Endpoint = p.Endpoint, ChatModel = p.ChatModel, EmbeddingModel = p.EmbeddingModel,
+            MaxOutputTokens = p.MaxOutputTokens, Temperature = p.Temperature, IsDefaultChat = p.IsDefaultChat, IsDefaultEmbedding = p.IsDefaultEmbedding,
+            ChatInputPrice = p.ChatInputPrice, ChatOutputPrice = p.ChatOutputPrice, EmbeddingPrice = p.EmbeddingPrice,
+        };
+    }
+
+    private async Task TestAsync(ProviderView provider)
+    {
+        (_working, _testingId, _notice) = (true, provider.Id, null);
+        await RunAsync(() => Providers.TestAsync(UserId, provider.Id, Leaving));
+        (_working, _testingId) = (false, null);
+        await ReloadAsync();
+    }
+
+    private async Task ListModelsAsync(ProviderView provider)
+    {
+        (_working, _models, _notice) = (true, null, null);
+        await RunAsync(async () => _models = new ModelList(provider.Id, await Providers.ListModelsAsync(UserId, provider.Id, Leaving)));
+        _working = false;
+    }
+
+    private async Task DeleteAsync(ProviderView provider)
+    {
+        if (await _confirm.AskAsync("Delete this provider?", $"\"{provider.Name}\" and its saved API key will be removed. Indexed documents are kept.", "Delete"))
+        {
+            await RunAsync(() => Providers.DeleteAsync(UserId, provider.Id));
+            await ReloadAsync();
+        }
+    }
+
+    private async Task SavePreferencesAsync()
+    {
+        _notice = null;
+        if (await RunAsync(() => Preferences.SaveAsync(UserId, _preferences, Leaving)))
+        {
+            _notice = "Preferences saved.";
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        var error = Error;
+        await RunAsync(LoadAsync);
+        Error ??= error;
+    }
+}

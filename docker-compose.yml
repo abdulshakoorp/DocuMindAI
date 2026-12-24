@@ -1,0 +1,31 @@
+# DocuMind AI in one container: web app and background document processing together.
+#
+#   docker compose up --build            then open http://localhost:8080
+#
+# To process documents in a separate container, see docker-compose.worker.yml.
+services:
+  web:
+    build: .
+    image: documind-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DOCUMIND_PORT:-8080}:8080"   # local only. Put a TLS reverse proxy in front before exposing it.
+    environment:
+      Auth__AllowRegistration: ${DOCUMIND_ALLOW_REGISTRATION:-true}
+      Uploads__MaxFileSizeMb: ${DOCUMIND_MAX_FILE_MB:-100}
+      # Set to true only behind a reverse proxy you control, so the app sees the visitor's address and HTTPS.
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: ${DOCUMIND_BEHIND_PROXY:-false}
+      # Optional: encrypt the key ring with a certificate (see README, "Protecting the encryption keys").
+      KeyProtection__CertificatePath: ${DOCUMIND_KEY_CERT_PATH:-}
+      KeyProtection__CertificatePassword: ${DOCUMIND_KEY_CERT_PASSWORD:-}
+    volumes:
+      - documind-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "dotnet \"$$APP_DLL\" --health-check"]   # the image has no curl
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  documind-data:

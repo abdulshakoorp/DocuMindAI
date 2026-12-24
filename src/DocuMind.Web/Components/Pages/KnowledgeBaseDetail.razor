@@ -1,0 +1,276 @@
+@page "/knowledge-bases/{Id:guid}"
+@inherits UserComponentBase
+@inject KnowledgeBaseService KnowledgeBases
+@inject DocumentService Documents
+@inject ProviderSettingsService Providers
+@inject Microsoft.Extensions.Options.IOptions<UploadOptions> UploadOptions
+@inject UiState Ui
+@inject IJSRuntime JS
+
+<PageTitle>@(_knowledgeBase?.Name ?? "Knowledge base") · DocuMind</PageTitle>
+
+<div class="page wide">
+    <p><a href="/knowledge-bases">← Document library</a></p>
+    @if (_knowledgeBase != null)
+    {
+        <h1>@_knowledgeBase.Name</h1>
+        @if (_knowledgeBase.Description != null)
+        {
+            <p class="lead">@_knowledgeBase.Description</p>
+        }
+        @if (_readiness is { HasEmbedding: false })
+        {
+            <p class="alert info">
+                No embedding model is set, so documents are indexed for keyword search only. Add one in <a href="/settings">Settings</a>
+                and reprocess your documents to also search by meaning.
+            </p>
+        }
+
+        <label class="dropzone" @ref="_zone">
+            <input type="file" multiple accept="@string.Join(",", Documents.SupportedExtensions)" @ref="_fileInput" />
+            <strong>Drop files here, or select them</strong>
+            <span class="hint">@string.Join(", ", Documents.SupportedExtensions.Select(e => e.TrimStart('.').ToUpperInvariant())) · up to @UploadOptions.Value.MaxFileSizeMb MB each</span>
+        </label>
+
+        @if (_uploads.Count > 0)
+        {
+            <ul class="uploads" aria-live="polite">
+                @foreach (var upload in _uploads)
+                {
+                    <li @key="upload.Id" class="@(upload.Failed ? "failed" : null)">
+                        <span class="name">@upload.Name</span>
+                        <span class="hint">@Format.Bytes(upload.Size)</span>
+                        @if (upload.Message != null)
+                        {
+                            <span class="@(upload.Failed ? "bad-text" : "hint")">@upload.Message</span>
+                        }
+                        else
+                        {
+                            <progress max="100" value="@upload.Percent" aria-label="Upload progress">@upload.Percent%</progress>
+                        }
+                    </li>
+                }
+                @if (_uploads.All(u => u.Done))
+                {
+                    <li><button type="button" class="link" @onclick="() => _uploads.Clear()">Clear list</button></li>
+                }
+            </ul>
+        }
+    }
+    <ErrorAlert Message="@Error" />
+
+    @if (_documents is { Count: 0 })
+    {
+        <p class="hint">No documents yet. Upload one to make it searchable.</p>
+    }
+    else if (_documents != null)
+    {
+        <div class="table-scroll">
+            <table class="table">
+                <thead>
+                    <tr><th>Name</th><th class="extra">Type</th><th class="num">Size</th><th>Uploaded</th><th>Status</th><th class="num">Chunks</th><th class="num extra">Version</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var document in _documents)
+                    {
+                        <tr @key="document.Id">
+                            <td><a href="/documents/@document.Id">@document.Name</a></td>
+                            <td class="extra">@document.Format</td>
+                            <td class="num">@Format.Bytes(document.SizeBytes)</td>
+                            <td>@Format.Date(document.UploadedAtUtc)</td>
+                            <td class="status-cell">
+                                <StatusBadge Status="document.Status" />
+                                @if (document.IsBusy)
+                                {
+                                    <progress max="100" value="@document.ProgressPercent" aria-label="Processing progress">@document.ProgressPercent%</progress>
+                                    <span class="hint">@(document.Stage ?? "Waiting") · @document.ProgressPercent%</span>
+                                }
+                                @if (document.StatusMessage != null)
+                                {
+                                    <span class="@(document.Status == DocumentStatus.Failed ? "bad-text" : "hint")">@document.StatusMessage</span>
+                                }
+                                @if (document.IsSearchable && document.Status != DocumentStatus.Completed)
+                                {
+                                    <span class="hint">The previously indexed version is still searchable.</span>
+                                }
+                                else if (document.IsSearchable && _readiness?.EmbeddingModel is { } model && document.EmbeddingModel != model)
+                                {
+                                    <span class="warn-text">
+                                        @(document.EmbeddingModel is null ? "Indexed for keyword search only." : $"Indexed with {document.EmbeddingModel}.")
+                                        Reprocess it to search with @model.
+                                    </span>
+                                }
+                                else if (document.IsSearchable && document.EmbeddingModel is null)
+                                {
+                                    <span class="hint">Keyword search only</span>
+                                }
+                            </td>
+                            <td class="num">@document.ChunkCount.ToString("N0")</td>
+                            <td class="num extra">@document.VersionNumber</td>
+                            <td class="actions">
+                                <a href="/documents/@document.Id">View</a>
+                                <a href="/api/documents/@document.Id/content?download=true" download>Download</a>
+                                <button type="button" class="link" @onclick="() => ReplaceAsync(document)">Replace</button>
+                                @if (document.IsBusy)
+                                {
+                                    <button type="button" class="link" @onclick="() => ActAsync(() => Documents.CancelProcessingAsync(UserId, document.Id))">Cancel</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="link" @onclick="() => ActAsync(() => Documents.ReprocessAsync(UserId, document.Id))">Reprocess</button>
+                                }
+                                <button type="button" class="link bad-text" @onclick="() => DeleteAsync(document)">Delete</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+<ConfirmDialog @ref="_confirm" />
+
+@code {
+    private sealed class Upload
+    {
+        public required string Id { get; init; }
+        public required string Name { get; init; }
+        public long Size { get; init; }
+        public int Percent { get; set; }
+        public bool Done { get; set; }
+        public bool Failed { get; set; }
+        public string? Message { get; set; }
+    }
+
+    private readonly List<Upload> _uploads = [];
+    private KnowledgeBaseView? _knowledgeBase;
+    private IReadOnlyList<DocumentView>? _documents;
+    private AiReadiness? _readiness;
+    private DotNetObjectReference<KnowledgeBaseDetail>? _self;
+    private ConfirmDialog _confirm = default!;
+    private ElementReference _zone;
+    private ElementReference _fileInput;
+    private bool _attached;
+
+    [Parameter]
+    public Guid Id { get; set; }
+
+    private object JsOptions => new
+    {
+        url = $"/api/knowledge-bases/{Id}/documents",
+        maxBytes = UploadOptions.Value.MaxFileSizeBytes,
+        maxFiles = UploadOptions.Value.MaxFilesPerSelection,
+        extensions = Documents.SupportedExtensions,
+    };
+
+    protected override async Task LoadAsync()
+    {
+        _knowledgeBase = await KnowledgeBases.GetAsync(UserId, Id, Leaving);
+        _documents = await Documents.ListAsync(UserId, Id, Leaving);
+        _readiness = await Providers.GetReadinessAsync(UserId, Leaving);
+        _ = PollAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_attached && _knowledgeBase != null)
+        {
+            _attached = true;
+            _self = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("DocuMind.attachUpload", _zone, _fileInput, _self, JsOptions);
+        }
+    }
+
+    /// <summary>Refreshes the list while anything is being processed.</summary>
+    private async Task PollAsync()
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1.5));
+            while (await timer.WaitForNextTickAsync(Leaving))
+            {
+                if (_documents?.Any(d => d.IsBusy) == true)
+                {
+                    await InvokeAsync(RefreshAsync);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The user left the page.
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            _documents = await Documents.ListAsync(UserId, Id, Leaving);
+            StateHasChanged();
+        }
+        catch (Exception ex) when (ex is AppException or OperationCanceledException)
+        {
+            // A failed refresh is retried on the next tick.
+        }
+    }
+
+    private async Task ActAsync(Func<Task> action)
+    {
+        await RunAsync(action);
+        await RefreshAsync();
+    }
+
+    private async Task ReplaceAsync(DocumentView document)
+    {
+        _self ??= DotNetObjectReference.Create(this);
+        await JS.InvokeVoidAsync("DocuMind.replaceFile", _self, JsOptions, document.Id);
+    }
+
+    private async Task DeleteAsync(DocumentView document)
+    {
+        if (await _confirm.AskAsync("Delete this document?", $"\"{document.Name}\", all its versions and its search index will be permanently deleted.", "Delete"))
+        {
+            await ActAsync(() => Documents.DeleteAsync(UserId, document.Id));
+            Ui.NotifyKnowledgeBasesChanged();
+        }
+    }
+
+    [JSInvokable]
+    public void OnUploadQueued(string id, string name, long size)
+    {
+        _uploads.Add(new Upload { Id = id, Name = name, Size = size });
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public void OnUploadProgress(string id, int percent)
+    {
+        if (_uploads.FirstOrDefault(u => u.Id == id) is { Done: false } upload)
+        {
+            upload.Percent = Math.Clamp(percent, 0, 100);
+            StateHasChanged();
+        }
+    }
+
+    [JSInvokable]
+    public async Task OnUploadFinished(string id, bool succeeded, string? message)
+    {
+        if (_uploads.FirstOrDefault(u => u.Id == id) is { } upload)
+        {
+            upload.Done = true;
+            upload.Failed = !succeeded;
+            upload.Message = succeeded ? "Uploaded. Processing continues in the background." : Text.Truncate(message ?? "The upload failed.", 300);
+        }
+        await RefreshAsync();
+        Ui.NotifyKnowledgeBasesChanged();
+    }
+
+    [JSInvokable]
+    public void OnUploadRejected(string message)
+    {
+        Error = Text.Truncate(message, 300);
+        StateHasChanged();
+    }
+
+    protected override void Dispose(bool disposing) => _self?.Dispose();
+}

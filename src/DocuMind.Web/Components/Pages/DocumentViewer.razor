@@ -1,0 +1,168 @@
+@page "/documents/{Id:guid}"
+@inherits UserComponentBase
+@inject DocumentService Documents
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<PageTitle>@(_document?.Name ?? "Document") · DocuMind</PageTitle>
+
+<div class="page wide">
+    <ErrorAlert Message="@Error" />
+    @if (_document is { } document)
+    {
+        <p><a href="/knowledge-bases/@document.KnowledgeBaseId">← Back to the knowledge base</a></p>
+        <h1>@document.Name</h1>
+        <p class="meta">
+            <StatusBadge Status="document.Status" />
+            <span>@document.Format</span>
+            <span>@Format.Bytes(document.SizeBytes)</span>
+            <span>Version @document.VersionNumber</span>
+            @if (document.PageCount is { } pages)
+            {
+                <span>@pages pages</span>
+            }
+            <span>@document.ChunkCount.ToString("N0") chunks</span>
+        </p>
+        @if (document.StatusMessage != null)
+        {
+            <p class="alert @(document.Status == DocumentStatus.Failed ? "error" : "warn")">@document.StatusMessage</p>
+        }
+        <div class="row">
+            @if (document.Format == "PDF")
+            {
+                <a class="button" target="_blank" rel="noopener" href="/api/documents/@document.Id/content">Open original</a>
+            }
+            <a class="button" href="/api/documents/@document.Id/content?download=true" download>Download</a>
+            <button type="button" class="button" @onclick="ReprocessAsync" disabled="@document.IsBusy">Reprocess</button>
+            <button type="button" class="button danger-outline" @onclick="DeleteAsync">Delete</button>
+        </div>
+
+        @if (_versions.Count > 1)
+        {
+            <details class="card">
+                <summary>@_versions.Count versions</summary>
+                <table class="table">
+                    <thead><tr><th class="num">Version</th><th>File</th><th class="num">Size</th><th>Uploaded</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var version in _versions)
+                        {
+                            <tr>
+                                <td class="num">@version.VersionNumber</td>
+                                <td>@version.FileName</td>
+                                <td class="num">@Format.Bytes(version.SizeBytes)</td>
+                                <td>@Format.Date(version.UploadedAtUtc)</td>
+                                <td><a href="/api/documents/@document.Id/content?version=@version.VersionNumber&download=true" download>Download</a></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </details>
+        }
+
+        <h2>Extracted text</h2>
+        <p class="hint">This is the text DocuMind reads when answering, split into the chunks it searches.</p>
+        @if (Chunk != null && _chunks.All(c => c.Id != Chunk))
+        {
+            <p class="alert warn">The cited passage is not in the current index, because the document was reprocessed or replaced after that answer was written.</p>
+        }
+        @if (_chunks.Count == 0)
+        {
+            <p class="hint">@(document.IsSearchable ? "No more text." : "Nothing has been indexed yet.")</p>
+        }
+        @foreach (var chunk in _chunks)
+        {
+            <section id="chunk-@chunk.Id" class="chunk @(chunk.Id == Chunk ? "cited" : null)">
+                <header>
+                    <span>#@(chunk.Order + 1)</span>
+                    @if (chunk.Worksheet != null)
+                    {
+                        <span>Sheet @chunk.Worksheet</span>
+                    }
+                    @if (chunk.PageStart is { } start)
+                    {
+                        var pageLabel = chunk.PageEnd is { } end && end != start ? $"Pages {start}–{end}" : $"Page {start}";
+                        @if (document.Format == "PDF")
+                        {
+                            <a target="_blank" rel="noopener" href="/api/documents/@document.Id/content#page=@start" title="Open the PDF at this page">@pageLabel</a>
+                        }
+                        else
+                        {
+                            <span>@pageLabel</span>
+                        }
+                    }
+                    @if (chunk.Section != null)
+                    {
+                        <span>Section @chunk.Section</span>
+                    }
+                    @if (chunk.Heading != null)
+                    {
+                        <span>@chunk.Heading</span>
+                    }
+                    @if (chunk.Id == Chunk)
+                    {
+                        <span class="badge busy">Cited passage</span>
+                    }
+                </header>
+                <div class="chunk-text">@chunk.Content</div>
+            </section>
+        }
+        <div class="row pager">
+            <button type="button" class="button" disabled="@(_page == 0)" @onclick="() => GoToAsync(_page - 1)">Previous</button>
+            <span class="hint">Chunks @(_page * PageSize + 1)–@(_page * PageSize + _chunks.Count) of @document.ChunkCount.ToString("N0")</span>
+            <button type="button" class="button" disabled="@((_page + 1) * PageSize >= document.ChunkCount)" @onclick="() => GoToAsync(_page + 1)">Next</button>
+        </div>
+    }
+</div>
+<ConfirmDialog @ref="_confirm" />
+
+@code {
+    private const int PageSize = 20;
+
+    private DocumentView? _document;
+    private IReadOnlyList<VersionView> _versions = [];
+    private IReadOnlyList<ChunkView> _chunks = [];
+    private ConfirmDialog _confirm = default!;
+    private int _page;
+    private bool _scrollToCited;
+
+    [Parameter]
+    public Guid Id { get; set; }
+
+    [SupplyParameterFromQuery]
+    public Guid? Chunk { get; set; }
+
+    protected override async Task LoadAsync()
+    {
+        _document = await Documents.GetAsync(UserId, Id, Leaving);
+        _versions = await Documents.ListVersionsAsync(UserId, Id, Leaving);
+        (_chunks, _page) = await Documents.ListChunksAsync(UserId, Id, 0, PageSize, Chunk, Leaving);
+        _scrollToCited = Chunk != null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_scrollToCited && _chunks.Count > 0)
+        {
+            _scrollToCited = false;
+            await JS.InvokeVoidAsync("DocuMind.scrollIntoView", $"chunk-{Chunk}");
+        }
+    }
+
+    private Task GoToAsync(int page) => RunAsync(async () => (_chunks, _page) = await Documents.ListChunksAsync(UserId, Id, page, PageSize, ct: Leaving));
+
+    private async Task ReprocessAsync()
+    {
+        await RunAsync(() => Documents.ReprocessAsync(UserId, Id));
+        await RunAsync(async () => _document = await Documents.GetAsync(UserId, Id, Leaving));
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_document is { } document
+            && await _confirm.AskAsync("Delete this document?", $"\"{document.Name}\", all its versions and its search index will be permanently deleted.", "Delete")
+            && await RunAsync(() => Documents.DeleteAsync(UserId, Id)))
+        {
+            Navigation.NavigateTo($"/knowledge-bases/{document.KnowledgeBaseId}");
+        }
+    }
+}

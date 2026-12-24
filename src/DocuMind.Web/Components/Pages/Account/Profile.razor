@@ -1,0 +1,115 @@
+@page "/account/profile"
+@layout AccountLayout
+@attribute [ExcludeFromInteractiveRouting]
+@attribute [EnableRateLimiting("auth")]
+@using System.ComponentModel.DataAnnotations
+@using DocuMind.Application.Abstractions
+@using DocuMind.Infrastructure.Identity
+@using Microsoft.AspNetCore.Identity
+@inject UserManager<ApplicationUser> Users
+@inject SignInManager<ApplicationUser> SignIn
+@inject IAuditLog Audit
+
+<PageTitle>Profile · DocuMind</PageTitle>
+<p><a href="/">← Back to DocuMind</a></p>
+<h1>Profile</h1>
+@if (_notice != null)
+{
+    <div class="alert good" role="status">@_notice</div>
+}
+@foreach (var error in _errors)
+{
+    <ErrorAlert Message="@error" />
+}
+
+<EditForm Model="Details" FormName="profile" OnValidSubmit="SaveDetailsAsync" method="post" class="form">
+    <DataAnnotationsValidator />
+    <label>Email <input class="input" value="@_user?.Email" disabled /></label>
+    <label>Name <InputText class="input" autocomplete="name" maxlength="100" @bind-Value="Details.DisplayName" /></label>
+    <ValidationSummary />
+    <button type="submit" class="button primary">Save</button>
+</EditForm>
+
+<h2>Change password</h2>
+<EditForm Model="Password" FormName="password" OnValidSubmit="ChangePasswordAsync" method="post" class="form">
+    <DataAnnotationsValidator />
+    <label>Current password <InputText type="password" class="input" autocomplete="current-password" required @bind-Value="Password.Current" /></label>
+    <label>
+        New password
+        <InputText type="password" class="input" autocomplete="new-password" required minlength="12" @bind-Value="Password.New" />
+        <span class="hint">At least 12 characters. Other devices are signed out within a few minutes.</span>
+    </label>
+    <label>Repeat new password <InputText type="password" class="input" autocomplete="new-password" required @bind-Value="Password.Confirm" /></label>
+    <ValidationSummary />
+    <button type="submit" class="button primary">Change password</button>
+</EditForm>
+
+<p><button type="button" class="button" data-action="logout">Sign out</button></p>
+
+@code {
+    private ApplicationUser? _user;
+    private IReadOnlyList<string> _errors = [];
+    private string? _notice;
+
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm(FormName = "profile")]
+    private DetailsModel Details { get; set; } = default!;
+
+    [SupplyParameterFromForm(FormName = "password")]
+    private PasswordModel Password { get; set; } = default!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Details ??= new DetailsModel();
+        Password ??= new PasswordModel();
+        _user = await Users.GetUserAsync(HttpContext.User) ?? throw new UnauthorizedAccessException();
+        if (HttpMethods.IsGet(HttpContext.Request.Method))
+        {
+            Details.DisplayName = _user.DisplayName;
+        }
+    }
+
+    private async Task SaveDetailsAsync()
+    {
+        _user!.DisplayName = string.IsNullOrWhiteSpace(Details.DisplayName) ? null : Details.DisplayName.Trim();
+        Show(await Users.UpdateAsync(_user), "Your name was saved.");
+    }
+
+    private async Task ChangePasswordAsync()
+    {
+        var result = await Users.ChangePasswordAsync(_user!, Password.Current, Password.New);
+        Audit.Record("user.password-changed", _user!.Id, succeeded: result.Succeeded);
+        if (result.Succeeded)
+        {
+            await SignIn.RefreshSignInAsync(_user);
+        }
+        Show(result, "Your password was changed.");
+        Password = new PasswordModel();
+    }
+
+    private void Show(IdentityResult result, string success)
+    {
+        _notice = result.Succeeded ? success : null;
+        _errors = result.Errors.Select(e => e.Description).ToList();
+    }
+
+    private sealed class DetailsModel
+    {
+        [StringLength(100)]
+        public string? DisplayName { get; set; }
+    }
+
+    private sealed class PasswordModel
+    {
+        [Required]
+        public string Current { get; set; } = "";
+
+        [Required, StringLength(200, MinimumLength = 12, ErrorMessage = "The password needs at least 12 characters.")]
+        public string New { get; set; } = "";
+
+        [Required, Compare(nameof(New), ErrorMessage = "The passwords do not match.")]
+        public string Confirm { get; set; } = "";
+    }
+}

@@ -1,0 +1,159 @@
+@page "/usage"
+@inherits UserComponentBase
+@inject UsageService UsageService
+
+<PageTitle>Usage · DocuMind</PageTitle>
+
+<div class="page wide">
+    <h1>Usage</h1>
+    <ErrorAlert Message="@Error" />
+    <div class="row filters" role="group" aria-label="Period">
+        @foreach (var days in new[] { 7, 30, 90 })
+        {
+            <button type="button" class="button @(days == _days ? "selected" : null)" aria-pressed="@(days == _days ? "true" : "false")" @onclick="() => ShowAsync(days)">Last @days days</button>
+        }
+    </div>
+
+    @if (_report is { } report)
+    {
+        <dl class="tiles">
+            <div class="tile"><dt>Estimated cost</dt><dd>@Format.Usd(report.TotalCostUsd)</dd></div>
+            <div class="tile"><dt>Tokens</dt><dd>@Format.Compact(report.TotalTokens)</dd></div>
+            <div class="tile"><dt>Requests to the AI provider</dt><dd>@report.TotalCalls.ToString("N0")</dd></div>
+        </dl>
+        <p class="hint">
+            Costs are estimates from token counts and list prices, not a bill. Check your provider's dashboard for actual charges.
+            @if (report.UnpricedCalls > 0)
+            {
+                <span> @report.UnpricedCalls.ToString("N0") requests used a model with no known price and are counted as $0. Add prices in <a href="/settings">Settings</a>.</span>
+            }
+            @if (report.HasEstimates)
+            {
+                <span> Some token counts were estimated because the provider did not report them.</span>
+            }
+        </p>
+
+        @if (report.TotalCalls == 0)
+        {
+            <p class="hint">Nothing was used in this period.</p>
+        }
+        else
+        {
+            <figure class="chart">
+                <figcaption>Tokens per day (UTC)</figcaption>
+                <svg viewBox="0 0 @N(Width) @N(Height)" role="img" aria-label="Bar chart of tokens used per day. The same figures are in the table below.">
+                    @foreach (var tick in new[] { 0.0, 0.5, 1.0 })
+                    {
+                        <line class="grid" x1="@N(Left)" x2="@N(Width)" y1="@N(Y(tick * _max))" y2="@N(Y(tick * _max))" />
+                        <SvgText Class="axis" X="Left - 6" Y="Y(tick * _max) + 4" Anchor="end">@Format.Compact((long)(tick * _max))</SvgText>
+                    }
+                    @for (var i = 0; i < report.Days.Count; i++)
+                    {
+                        var day = report.Days[i];
+                        var x = Left + i * Slot + (Slot - BarWidth) / 2;
+                        var tipX = Math.Clamp(x + BarWidth / 2 - TipWidth / 2, Left, Width - TipWidth);
+                        <g class="bar-slot" tabindex="0" aria-label="@day.Date.ToString("d MMM"): @day.Tokens.ToString("N0") tokens, @Format.Usd(day.CostUsd)">
+                            <rect class="hit" x="@N(Left + i * Slot)" y="@N(Top)" width="@N(Slot)" height="@N(Height - Top - Bottom)" />
+                            @if (day.Tokens > 0)
+                            {
+                                <path class="bar" d="@BarPath(x, Y(day.Tokens))" />
+                            }
+                            <g class="tip">
+                                <rect x="@N(tipX)" y="2" width="@N(TipWidth)" height="22" rx="4" />
+                                <SvgText X="tipX + TipWidth / 2" Y="17" Anchor="middle">@day.Date.ToString("d MMM") · @Format.Compact(day.Tokens) tokens · @Format.Usd(day.CostUsd)</SvgText>
+                            </g>
+                        </g>
+                    }
+                    @foreach (var i in new[] { 0, report.Days.Count / 2, report.Days.Count - 1 }.Distinct())
+                    {
+                        <SvgText Class="axis" X="Left + i * Slot + Slot / 2" Y="Height - 6" Anchor="@(i == 0 ? "start" : i == report.Days.Count - 1 ? "end" : "middle")">@report.Days[i].Date.ToString("d MMM")</SvgText>
+                    }
+                </svg>
+            </figure>
+
+            <h2>By task and model</h2>
+            <div class="table-scroll">
+                <table class="table">
+                    <thead><tr><th>Task</th><th>Model</th><th class="num">Requests</th><th class="num">Failed</th><th class="num">Input tokens</th><th class="num">Output tokens</th><th class="num">Estimated cost</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in report.Rows)
+                        {
+                            <tr>
+                                <td>@OperationName(row.Operation)</td>
+                                <td>@row.Model</td>
+                                <td class="num">@row.Calls.ToString("N0")</td>
+                                <td class="num">@row.FailedCalls.ToString("N0")</td>
+                                <td class="num">@row.InputTokens.ToString("N0")</td>
+                                <td class="num">@row.OutputTokens.ToString("N0")</td>
+                                <td class="num">@(row.UnpricedCalls == row.Calls ? "No price" : Format.Usd(row.CostUsd))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            <details>
+                <summary>Daily figures</summary>
+                <table class="table">
+                    <thead><tr><th>Day (UTC)</th><th class="num">Tokens</th><th class="num">Estimated cost</th></tr></thead>
+                    <tbody>
+                        @foreach (var day in report.Days.Where(d => d.Tokens > 0).Reverse())
+                        {
+                            <tr><td>@day.Date.ToString("d MMM yyyy")</td><td class="num">@day.Tokens.ToString("N0")</td><td class="num">@Format.Usd(day.CostUsd)</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </details>
+        }
+    }
+</div>
+
+@code {
+    private const double Width = 720, Height = 220, Left = 48, Top = 32, Bottom = 24, TipWidth = 230;
+
+    private UsageReport? _report;
+    private int _days = 30;
+    private double _max = 1;
+
+    private double Slot => (Width - Left) / Math.Max(_report?.Days.Count ?? 1, 1);
+    private double BarWidth => Math.Clamp(Slot - 2, 1, 24);
+
+    protected override async Task LoadAsync()
+    {
+        _report = await UsageService.GetReportAsync(UserId, _days, Leaving);
+        _max = NiceCeiling(Math.Max(_report.Days.Max(d => d.Tokens), 1));
+    }
+
+    private Task ShowAsync(int days)
+    {
+        _days = days;
+        return RunAsync(LoadAsync);
+    }
+
+    private static string N(double value) => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    private double Y(double value) => Height - Bottom - value / _max * (Height - Top - Bottom);
+
+    /// <summary>A bar with rounded top corners and a square end on the baseline.</summary>
+    private string BarPath(double x, double y)
+    {
+        var bottom = Height - Bottom;
+        var r = Math.Min(Math.Min(4, BarWidth / 2), bottom - y);
+        return FormattableString.Invariant($"M{x:0.##},{bottom:0.##}V{y + r:0.##}Q{x:0.##},{y:0.##} {x + r:0.##},{y:0.##}H{x + BarWidth - r:0.##}Q{x + BarWidth:0.##},{y:0.##} {x + BarWidth:0.##},{y + r:0.##}V{bottom:0.##}Z");
+    }
+
+    private static double NiceCeiling(double value)
+    {
+        var magnitude = Math.Pow(10, Math.Floor(Math.Log10(value)));
+        return new[] { 1, 2, 4, 5, 10 }.Select(step => step * magnitude).First(candidate => candidate >= value);
+    }
+
+    private static string OperationName(AiOperation operation) => operation switch
+    {
+        AiOperation.Chat => "Answers",
+        AiOperation.QueryRewrite => "Understanding follow-ups",
+        AiOperation.DocumentEmbedding => "Indexing documents",
+        AiOperation.QueryEmbedding => "Searching",
+        _ => "Connection tests",
+    };
+}

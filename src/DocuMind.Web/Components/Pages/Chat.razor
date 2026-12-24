@@ -1,0 +1,391 @@
+@page "/"
+@page "/c/{ConversationId:guid}"
+@inherits UserComponentBase
+@inject ChatService ChatService
+@inject ConversationService Conversations
+@inject KnowledgeBaseService KnowledgeBases
+@inject ProviderSettingsService Providers
+@inject PreferencesService Preferences
+@inject MarkdownRenderer Markdown
+@inject UiState Ui
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject ILogger<Chat> Logger
+
+<PageTitle>@(_title ?? "New chat") · DocuMind</PageTitle>
+
+<div class="chat @(_source != null ? "with-panel" : null)">
+    <div class="conversation">
+        <div class="messages" @ref="_scroller">
+            @if (_messages.Count == 0 && !_busy && _ready)
+            {
+                <div class="welcome">
+                    <h1>Ask your documents</h1>
+                    <p>Answers come from the documents you upload, with a source for every claim. If your documents do not cover a question, DocuMind says so.</p>
+                    @if (_readiness is { HasChat: false })
+                    {
+                        <p class="alert warn">Add an AI provider with a chat model in <a href="/settings">Settings</a> first.</p>
+                    }
+                    else if (_readiness is { HasEmbedding: false })
+                    {
+                        <p class="alert info">
+                            No embedding model is set, so your documents are searched by keywords only: a passage is found when it shares words
+                            with your question. Add an embedding model in <a href="/settings">Settings</a> to also search by meaning.
+                        </p>
+                    }
+                    @if (_knowledgeBases.Count == 0)
+                    {
+                        <p class="alert warn">Create a knowledge base and upload documents in the <a href="/knowledge-bases">document library</a>.</p>
+                    }
+                    else if (_knowledgeBases.All(k => k.SearchableCount == 0))
+                    {
+                        <p class="alert warn">None of your documents are ready yet. Check their status in the <a href="/knowledge-bases">document library</a>.</p>
+                    }
+                </div>
+            }
+            @foreach (var message in _messages)
+            {
+                <article @key="message.Id" class="message @(message.Role == MessageRole.User ? "user" : "assistant")">
+                    @if (message.Role == MessageRole.User)
+                    {
+                        <div class="bubble">@message.Content</div>
+                    }
+                    else if (message.Status == MessageStatus.Failed)
+                    {
+                        <div class="alert error" role="alert">@message.Content</div>
+                    }
+                    else
+                    {
+                        <div class="markdown">@Html(message)</div>
+                        @if (message.Status == MessageStatus.Stopped)
+                        {
+                            <p class="note">Stopped before the answer was complete@(message.IsGrounded ? "." : ", so it is not checked against your documents.")</p>
+                        }
+                        @if (message.Citations.Count > 0)
+                        {
+                            <div class="sources">
+                                <h2>Sources</h2>
+                                <ol>
+                                    @foreach (var citation in message.Citations)
+                                    {
+                                        <li>
+                                            <button type="button" id="@Anchor(message)-@citation.Number" class="source" @onclick="() => _source = citation">
+                                                <span class="number">@citation.Number</span> @citation.Label
+                                            </button>
+                                        </li>
+                                    }
+                                </ol>
+                            </div>
+                        }
+                    }
+                    @if (message.Role == MessageRole.Assistant && !_busy)
+                    {
+                        <div class="message-actions">
+                            @if (message.Status != MessageStatus.Failed)
+                            {
+                                <button type="button" class="link" @onclick="() => CopyAsync(message)">@(_copiedId == message.Id ? "Copied" : "Copy")</button>
+                            }
+                            @if (message == _messages[^1])
+                            {
+                                <button type="button" class="link" @onclick="RegenerateAsync">@(message.Status == MessageStatus.Failed ? "Try again" : "Regenerate")</button>
+                            }
+                        </div>
+                    }
+                </article>
+            }
+            @if (_busy)
+            {
+                <article class="message assistant" aria-live="polite">
+                    @if (_stream.Length > 0)
+                    {
+                        <div class="markdown">@Markdown.Render(_stream.ToString())</div>
+                    }
+                    else
+                    {
+                        <p class="status"><span class="spinner" aria-hidden="true"></span> @_status…</p>
+                    }
+                </article>
+            }
+        </div>
+
+        <ErrorAlert Message="@Error" />
+        <form class="composer" @onsubmit="SendAsync">
+            <textarea class="input" rows="2" maxlength="@ChatService.MaxQuestionLength" placeholder="Ask a question about your documents" aria-label="Question"
+                      data-submit="send" autofocus @bind="_input" @bind:event="oninput"></textarea>
+            <div class="row">
+                <span class="scope">
+                    @if (SelectedNames.Count == 0)
+                    {
+                        <span class="warn-text">Select a knowledge base in the menu</span>
+                    }
+                    else
+                    {
+                        <span>Searching: @string.Join(", ", SelectedNames)@(_readiness is { HasEmbedding: false } ? " (keywords only)" : "")</span>
+                    }
+                </span>
+                <label class="check" title="When your documents have no answer, allow an answer from general knowledge. It is always labelled.">
+                    <input type="checkbox" @bind="_allowGeneralKnowledge" disabled="@_busy" /> <span>Allow general knowledge</span>
+                </label>
+                @if (_busy)
+                {
+                    <button type="button" class="button" @onclick="Stop">Stop</button>
+                }
+                else
+                {
+                    <button type="submit" id="send" class="button primary" disabled="@(string.IsNullOrWhiteSpace(_input))">Send</button>
+                }
+            </div>
+        </form>
+    </div>
+
+    @if (_source is { } source)
+    {
+        <aside class="panel" aria-label="Source">
+            <div class="row">
+                <h2>Source @source.Number</h2>
+                <button type="button" class="icon-button" aria-label="Close source" @onclick="() => _source = null">✕</button>
+            </div>
+            <p class="source-label">@source.Label</p>
+            @if (source.Heading != null)
+            {
+                <p class="hint">@source.Heading</p>
+            }
+            @if (source.Excerpt is null || source.DocumentId is null)
+            {
+                <p class="alert warn">This document has been deleted, so its text is no longer available.</p>
+            }
+            else
+            {
+                <blockquote class="excerpt">@source.Excerpt</blockquote>
+                <div class="row">
+                    <a class="button" href="/documents/@source.DocumentId?chunk=@source.ChunkId">Open in document</a>
+                    @if (source.PageStart is { } pageNumber && source.DocumentName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+                    {
+                        <a class="button" target="_blank" rel="noopener" href="/api/documents/@source.DocumentId/content?version=@source.VersionNumber#page=@pageNumber">Open PDF at page @pageNumber</a>
+                    }
+                </div>
+            }
+        </aside>
+    }
+</div>
+
+@code {
+    private readonly StringBuilder _stream = new();
+    private readonly Dictionary<Guid, MarkupString> _html = [];
+    private List<MessageView> _messages = [];
+    private IReadOnlyList<KnowledgeBaseView> _knowledgeBases = [];
+    private AiReadiness? _readiness;
+    private UserPreferences _preferences = new();
+    private ElementReference _scroller;
+    private CancellationTokenSource? _stop;
+    private CitationView? _source;
+    private Guid? _conversationId;
+    private Guid? _copiedId;
+    private string? _title;
+    private string _input = "";
+    private string _status = "";
+    private bool _allowGeneralKnowledge;
+    private bool _busy;
+    private bool _ready;
+    private bool _scrollToEnd;
+
+    // Incremented when another conversation is opened, so that an answer still streaming for the previous one is ignored.
+    private int _generation;
+
+    [Parameter]
+    public Guid? ConversationId { get; set; }
+
+    private IReadOnlyList<string> SelectedNames => _knowledgeBases.Where(k => Ui.SelectedKnowledgeBaseIds.Contains(k.Id)).Select(k => k.Name).ToList();
+
+    protected override async Task LoadAsync()
+    {
+        Ui.SelectionChanged += OnSelectionChanged;
+        _knowledgeBases = await KnowledgeBases.ListAsync(UserId, Leaving);
+        _readiness = await Providers.GetReadinessAsync(UserId, Leaving);
+        _preferences = await Preferences.GetAsync(UserId, Leaving);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_ready && ConversationId == _conversationId)
+        {
+            return;
+        }
+        _generation++;
+        _conversationId = ConversationId;
+        _messages = [];
+        _html.Clear();
+        _stream.Clear();
+        _source = null;
+        _busy = false;
+        _title = null;
+
+        if (ConversationId is { } id)
+        {
+            await RunAsync(async () =>
+            {
+                var conversation = await Conversations.GetAsync(UserId, id, Leaving);
+                _title = conversation.Title;
+                _messages = conversation.Messages.ToList();
+                _allowGeneralKnowledge = conversation.AllowGeneralKnowledge;
+                Ui.Select(conversation.KnowledgeBaseIds.Where(k => _knowledgeBases.Any(kb => kb.Id == k)));
+            });
+        }
+        else
+        {
+            _allowGeneralKnowledge = _preferences.AllowGeneralKnowledge;
+            if (Ui.SelectedKnowledgeBaseIds.Count == 0)
+            {
+                Ui.Select(_knowledgeBases.Select(k => k.Id));
+            }
+        }
+        _ready = true;
+        _scrollToEnd = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_scrollToEnd || _busy)
+        {
+            var force = _scrollToEnd;
+            _scrollToEnd = false;
+            try
+            {
+                await JS.InvokeVoidAsync("DocuMind.scrollToEnd", _scroller, force);
+            }
+            catch (Exception ex) when (ex is JSDisconnectedException or OperationCanceledException)
+            {
+                // The browser went away.
+            }
+        }
+    }
+
+    private static string Anchor(MessageView message) => $"src-{message.Id:N}";
+
+    private MarkupString Html(MessageView message)
+    {
+        if (!_html.TryGetValue(message.Id, out var html))
+        {
+            _html[message.Id] = html = Markdown.Render(message.Content, Anchor(message), message.Citations.Select(c => c.Number).ToList());
+        }
+        return html;
+    }
+
+    private async Task SendAsync()
+    {
+        var question = _input.Trim();
+        if (_busy || question.Length == 0)
+        {
+            return;
+        }
+        _input = "";
+        var request = new ChatRequest(_conversationId, Ui.SelectedKnowledgeBaseIds, _allowGeneralKnowledge, question);
+        await StreamAsync(stop => ChatService.SendAsync(UserId, request, stop), question, replaceLastAnswer: false);
+    }
+
+    private async Task RegenerateAsync()
+    {
+        if (!_busy && _conversationId is { } id)
+        {
+            await StreamAsync(stop => ChatService.RegenerateAsync(UserId, id, stop), null, replaceLastAnswer: true);
+        }
+    }
+
+    private async Task StreamAsync(Func<CancellationToken, IAsyncEnumerable<ChatEvent>> start, string? question, bool replaceLastAnswer)
+    {
+        var generation = _generation;
+        var accepted = false;
+        long lastRender = 0;
+        _busy = true;
+        _status = "Starting";
+        _source = null;
+        _scrollToEnd = true;
+        Error = null;
+        _stream.Clear();
+        _stop = new CancellationTokenSource();
+        try
+        {
+            await foreach (var item in start(_stop.Token))
+            {
+                if (generation != _generation || IsDisposed)
+                {
+                    return; // The answer is still completed and saved; it is just no longer shown here.
+                }
+                if (replaceLastAnswer && !accepted && _messages.LastOrDefault() is { Role: MessageRole.Assistant } previous)
+                {
+                    _messages.Remove(previous);
+                    _html.Remove(previous.Id);
+                }
+                accepted = true;
+                switch (item)
+                {
+                    case ChatStarted started:
+                        _messages.Add(started.UserMessage);
+                        if (_conversationId != started.ConversationId)
+                        {
+                            _conversationId = started.ConversationId;
+                            _title = started.Title;
+                            Navigation.NavigateTo($"/c/{started.ConversationId}");
+                        }
+                        Ui.NotifyConversationsChanged();
+                        break;
+                    case ChatStatusChanged status:
+                        _status = status.Status;
+                        break;
+                    case ChatToken token:
+                        _stream.Append(token.Text);
+                        break;
+                    case ChatCompleted completed:
+                        _messages.Add(completed.Message);
+                        _busy = false;
+                        break;
+                }
+                if (item is not ChatToken || Environment.TickCount64 - lastRender > 60)
+                {
+                    lastRender = Environment.TickCount64;
+                    StateHasChanged();
+                }
+            }
+        }
+        catch (AppException ex) when (generation == _generation)
+        {
+            Error = ex.Message;
+            _input = accepted ? _input : question ?? _input;
+        }
+        catch (Exception ex) when (generation == _generation && ex is not OperationCanceledException)
+        {
+            Logger.LogError(ex, "Chat streaming failed");
+            Error = "Something went wrong. Try again.";
+        }
+        finally
+        {
+            if (generation == _generation)
+            {
+                _busy = false;
+                _stream.Clear();
+                StateHasChanged();
+            }
+        }
+    }
+
+    private void Stop() => _stop?.Cancel();
+
+    private async Task CopyAsync(MessageView message)
+    {
+        if (await JS.InvokeAsync<bool>("DocuMind.copy", message.Content))
+        {
+            _copiedId = message.Id;
+            StateHasChanged();
+            await Task.Delay(1500);
+            _copiedId = null;
+        }
+    }
+
+    private void OnSelectionChanged() => InvokeAsync(StateHasChanged);
+
+    protected override void Dispose(bool disposing)
+    {
+        Ui.SelectionChanged -= OnSelectionChanged;
+        // Generation is not cancelled: the answer finishes in the background and is in the history when the user returns.
+    }
+}

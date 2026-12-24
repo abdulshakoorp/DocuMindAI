@@ -1,0 +1,34 @@
+@if (_request != null)
+{
+    <div class="overlay">
+        <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+            <h2 id="confirm-title">@_request.Title</h2>
+            <p id="confirm-message">@_request.Message</p>
+            <div class="row end">
+                <button type="button" class="button" @onclick="() => Close(false)">Cancel</button>
+                <button type="button" class="button danger" @onclick="() => Close(true)">@_request.ConfirmLabel</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private sealed record Request(string Title, string Message, string ConfirmLabel, TaskCompletionSource<bool> Result);
+
+    private Request? _request;
+
+    public Task<bool> AskAsync(string title, string message, string confirmLabel)
+    {
+        _request?.Result.TrySetResult(false);
+        _request = new Request(title, message, confirmLabel, new TaskCompletionSource<bool>());
+        StateHasChanged();
+        return _request.Result.Task;
+    }
+
+    private void Close(bool confirmed)
+    {
+        var request = _request;
+        _request = null;
+        request?.Result.TrySetResult(confirmed);
+    }
+}

@@ -1,0 +1,19 @@
+@* Razor reserves the tag name "text" inside code blocks, so SVG text is rendered through this component. *@
+<text class="@Class" x="@X.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)" y="@Y.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)" text-anchor="@Anchor">@ChildContent</text>
+
+@code {
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public double X { get; set; }
+
+    [Parameter]
+    public double Y { get; set; }
+
+    [Parameter]
+    public string Anchor { get; set; } = "start";
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

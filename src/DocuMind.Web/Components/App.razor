@@ -1,0 +1,44 @@
+@inject Microsoft.AspNetCore.Antiforgery.IAntiforgery Antiforgery
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="csrf-token" content="@_csrfToken" />
+    <base href="/" />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <link rel="stylesheet" href="@Assets["app.css"]" />
+    <script src="@Assets["theme.js"]"></script>
+    <HeadOutlet @rendermode="PageRenderMode" />
+</head>
+<body>
+    <Routes @rendermode="PageRenderMode" />
+
+    <div id="components-reconnect-modal" role="alertdialog" aria-live="assertive">
+        <div class="dialog">
+            <p class="reconnect-working">Connection lost. Reconnecting…</p>
+            <p class="reconnect-stopped">The connection could not be restored.</p>
+            <button type="button" class="button primary" data-action="reload">Reload</button>
+        </div>
+    </div>
+
+    <script src="@Assets["app.js"]"></script>
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+</body>
+</html>
+
+@code {
+    // Prerendering is off: every page shows a user's own data, which would otherwise be loaded twice.
+    private static readonly IComponentRenderMode Interactive = new InteractiveServerRenderMode(prerender: false);
+
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    private string? _csrfToken;
+
+    /// <summary>Account pages are rendered statically, because signing in must set a cookie on an HTTP response.</summary>
+    private IComponentRenderMode? PageRenderMode => HttpContext.AcceptsInteractiveRouting() ? Interactive : null;
+
+    protected override void OnInitialized() => _csrfToken = Antiforgery.GetAndStoreTokens(HttpContext).RequestToken;
+}
