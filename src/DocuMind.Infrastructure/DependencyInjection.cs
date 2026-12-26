@@ -2,6 +2,7 @@ using System.Security.Cryptography.X509Certificates;
 using DocuMind.Application;
 using DocuMind.Application.Abstractions;
 using DocuMind.Infrastructure.Ai;
+using DocuMind.Infrastructure.Email;
 using DocuMind.Infrastructure.Formats;
 using DocuMind.Infrastructure.Persistence;
 using DocuMind.Infrastructure.Processing;
@@ -58,6 +59,20 @@ public static class DependencyInjection
     {
         services.AddHostedService<DocumentProcessingWorker>();
         services.AddHostedService<MaintenanceWorker>();
+        return services;
+    }
+
+    /// <summary>Sends account messages, such as password reset links, in the background of this process.</summary>
+    public static IServiceCollection AddEmail(this IServiceCollection services)
+    {
+        services.AddOptions<EmailOptions>().BindConfiguration(EmailOptions.Section).ValidateOnStart();
+        services.AddSingleton<IValidateOptions<EmailOptions>, EmailOptionsValidator>();
+        services.AddSingleton<IEmailTransport>(p => p.GetRequiredService<IOptions<EmailOptions>>().Value.UsesSmtp
+            ? ActivatorUtilities.CreateInstance<SmtpEmailTransport>(p)
+            : ActivatorUtilities.CreateInstance<FileEmailTransport>(p));
+        services.AddSingleton<EmailDispatcher>();
+        services.AddSingleton<IEmailOutbox>(p => p.GetRequiredService<EmailDispatcher>());
+        services.AddHostedService(p => p.GetRequiredService<EmailDispatcher>());
         return services;
     }
 

@@ -36,6 +36,7 @@ An architecture test fails the build if Application or Web touches SQLite or sql
 | `Markdig` | CommonMark parser, used for ingestion and for rendering answers. |
 | `HtmlSanitizer` | Allow-list sanitizer applied *after* Markdig; defence in depth against XSS and image-based data exfiltration. |
 | `Serilog.AspNetCore` | Required by the brief. |
+| `MailKit` | SMTP for password reset messages. The built-in `System.Net.Mail.SmtpClient` is marked by Microsoft as not recommended for new development; its documentation points to MailKit. Isolated behind `IEmailTransport`. |
 
 `DocumentFormat.OpenXml`, `Microsoft.ML.Tokenizers` and `Microsoft.Extensions.AI.OpenAI` are Microsoft-maintained.
 

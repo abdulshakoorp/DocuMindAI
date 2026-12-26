@@ -41,6 +41,9 @@ if (builder.Configuration.GetValue($"{ProcessingOptions.Section}:{nameof(Process
 {
     builder.Services.AddDocumentProcessing();
 }
+builder.Services.AddEmail();
+builder.Services.AddMemoryCache();
+builder.Services.AddScoped<PasswordResetService>();
 builder.Services.AddHostedService<DemoSeeder>();
 builder.Services.AddOptions<RateLimitOptions>().BindConfiguration(RateLimitOptions.Section).ValidateDataAnnotations().ValidateOnStart();
 builder.Services.AddOptions<AuthOptions>().BindConfiguration(AuthOptions.Section);
@@ -90,6 +93,8 @@ builder.Services.ConfigureApplicationCookie(options =>
     };
 });
 builder.Services.Configure<SecurityStampValidatorOptions>(options => options.ValidationInterval = TimeSpan.FromMinutes(5));
+// Password reset links are the only tokens this app issues.
+builder.Services.Configure<DataProtectionTokenProviderOptions>(options => options.TokenLifespan = PasswordResetService.LinkLifetime);
 
 // Everything requires a signed-in user unless it explicitly allows anonymous access.
 builder.Services.AddAuthorizationBuilder().SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());

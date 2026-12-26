@@ -11,6 +11,7 @@
     <PackageReference Include="PdfPig" />
     <PackageReference Include="Markdig" />
     <PackageReference Include="Serilog.AspNetCore" />
+    <PackageReference Include="MailKit" />
     <PackageReference Include="sqlite-vec" />
   </ItemGroup>
   <ItemGroup>

@@ -90,4 +90,7 @@ public sealed class DataPaths
     public string Staging => Path.Combine(Root, "staging");
     public string Keys => Path.Combine(Root, "keys");
     public string Logs => Path.Combine(Root, "logs");
+
+    /// <summary>Messages saved as files when no mail server is configured. Created on first use.</summary>
+    public string Outbox => Path.Combine(Root, "outbox");
 }

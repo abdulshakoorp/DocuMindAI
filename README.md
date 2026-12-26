@@ -8,7 +8,7 @@ came from. If your documents do not cover a question, DocuMind says so instead o
 - **Runs as:** one process and one data folder. No other service is needed except an AI provider.
 - **Designed for later:** SQL Server + pgvector. The swap is described in the [appendix](#appendix-migration-to-sql-server--pgvector); it is not built.
 
-Design decisions and their reasons are in [docs/adr/0001-architecture.md](docs/adr/0001-architecture.md).
+Design decisions and their reasons are in [docs/adr/0001-architecture.md](docs/adr/0001-architecture.md). If you are learning how AI applications work, start with the [learning guide](docs/learning-guide.md), which explains every idea in this project and where it lives in the code.
 
 ## Contents
 
@@ -102,6 +102,11 @@ Development. **AI keys are not configuration**: they are entered in the app and 
 | `Database:Provider` | `Sqlite` | Only `Sqlite` is implemented. |
 | `Database:ConnectionString` | *(file in the storage root)* | Override the SQLite connection string. |
 | `Auth:AllowRegistration` | `true` | Set to `false` once your account exists, if others can reach the app. |
+| `Email:Delivery` | `File` | How password reset messages are delivered. `File` saves them in the `outbox` folder; `Smtp` sends them. See [Forgotten passwords](#forgotten-passwords). |
+| `Email:PublicUrl` | *(the address of the request)* | The address people open the app at. Reset links start with it. Required for `Smtp`. |
+| `Email:From` | *(none)* | Sender address. Required for `Smtp`. |
+| `Email:Smtp:Host` / `Port` / `Security` | *(none)* / `587` / `StartTls` | Mail server. `Security` is `StartTls`, `SslOnConnect` or `None`. |
+| `Email:Smtp:Username` / `Password` | *(none)* | Mail server sign-in. Keep the password in user secrets or an environment variable. |
 | `Uploads:MaxFileSizeMb` | `100` | Largest accepted file. |
 | `Uploads:MaxFilesPerSelection` | `20` | Files per drop. |
 | `Processing:RunInWebProcess` | `true` | `false` when the separate worker processes documents. |
@@ -127,6 +132,31 @@ Development. **AI keys are not configuration**: they are entered in the app and 
 | `ASPNETCORE_FORWARDEDHEADERS_ENABLED` | `false` | `true` behind a reverse proxy you control. |
 
 For Docker, `.env.example` lists the variables `docker-compose.yml` reads.
+
+### Forgotten passwords
+
+The sign-in page has a **Forgot your password?** link. It asks for the account's email address and creates a
+message with a link for choosing a new password. The link works once and expires after 60 minutes.
+
+**Without a mail server (the default).** The message is saved as a text file in the `outbox` folder of the data
+folder (`src/DocuMind.Web/App_Data/outbox/` when run from source, `/data/outbox/` in Docker). Open the newest
+file, copy the link into the browser and choose a new password. Only someone with access to the machine's data
+folder can read it. Files older than a day are removed.
+
+**With a mail server.** The message is sent to the account's email address:
+
+```powershell
+dotnet user-secrets set "Email:Delivery" "Smtp" --project src/DocuMind.Web
+dotnet user-secrets set "Email:PublicUrl" "https://docs.example.com" --project src/DocuMind.Web
+dotnet user-secrets set "Email:From" "DocuMind <no-reply@example.com>" --project src/DocuMind.Web
+dotnet user-secrets set "Email:Smtp:Host" "smtp.example.com" --project src/DocuMind.Web
+dotnet user-secrets set "Email:Smtp:Username" "<mail user>" --project src/DocuMind.Web
+dotnet user-secrets set "Email:Smtp:Password" "<mail password>" --project src/DocuMind.Web
+```
+
+Outside Development, set the same values as environment variables (`Email__Smtp__Host` and so on). The app refuses
+to start when the SMTP settings are incomplete, so a mistake shows up at once and not on the day a password is
+forgotten. A failed delivery is written to the log; the page shows the same text either way.
 
 ## How it works
 
@@ -197,7 +227,8 @@ model. Cost is an *estimate* from `Pricing:Models`; models without a configured 
 ## Privacy and where your data lives
 
 Everything is on the machine that runs DocuMind, under `Storage:RootPath` (`App_Data`, or the `/data` volume in
-Docker). Nothing is sent anywhere except to the AI provider you configure.
+Docker). Nothing is sent anywhere except to the AI provider you configure and, if you set up SMTP, password reset
+messages to your mail server.
 
 | Data | Location |
 |---|---|
@@ -208,6 +239,7 @@ Docker). Nothing is sent anywhere except to the AI provider you configure.
 | API keys (encrypted) | `AIProviderConfigurations` in the same file |
 | Encryption key ring | `keys/` |
 | Logs | `logs/`. They hold ids, sizes and timings, never document text, questions, answers or keys. |
+| Password reset messages (only without a mail server) | `outbox/`. Each holds an email address and a reset link; removed after a day. |
 
 **What the AI provider receives.** While indexing: the full text of each document, in chunks, to create embeddings
 (nothing, in keyword-only mode).
@@ -236,6 +268,7 @@ machine may be lost or shared.
 | Area | Choice |
 |---|---|
 | Sign-in | ASP.NET Core Identity, cookie authentication. Cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, 14-day sliding expiry. Lockout for 10 minutes after 5 failures. Open circuits re-check the security stamp, so a password change ends other sessions. |
+| Password reset | The link carries a signed token that works once and for 60 minutes, and the account's id, not its email address. The page shows the same text whether or not the account exists, and messages are sent in the background so the wait for a mail server does not give it away either. One message per account every 2 minutes. With SMTP, links start with the configured `Email:PublicUrl`, never the request's Host header. The token is kept out of the logs. A reset ends other sessions and clears a lockout. |
 | Isolation | Every query filters by owner id, including the keyword search and the vector search (where the owner is the partition key). Another user's ids return "not found", never "forbidden". |
 | API keys | Encrypted with ASP.NET Core Data Protection, with the owner's id in the purpose string, so ciphertext moved to another user's row cannot be decrypted. Only the last four characters are ever sent to the browser. Never logged. |
 | Key ring | In `keys/`, outside the database. Protected with DPAPI on Windows. **On Linux and in Docker it is stored unencrypted unless you configure `KeyProtection:CertificatePath`**; the app logs a warning at start-up when it is unprotected. |
@@ -245,7 +278,7 @@ machine may be lost or shared.
 | Uploads | Extension and content checks, size limit enforced while streaming, server-generated file names. Downloads are sent as attachments in a sandboxed CSP; only PDFs open inline. |
 | Abuse | Rate limits per client for all requests, sign-in, uploads, and questions per user. |
 | Prompt injection | See [Grounding rules](#grounding-rules). |
-| Audit | Sign-ins, provider changes, uploads and deletions are written to `logs/audit-*.log` with a correlation id. |
+| Audit | Sign-ins, password resets, provider changes, uploads and deletions are written to `logs/audit-*.log` with a correlation id. |
 | Errors | One exception handler. API calls get RFC 9457 problem details; pages get an error page with a correlation id. No stack traces outside Development. |
 
 No secrets are in source or committed configuration. `.env` and `App_Data` are ignored by git.
@@ -313,12 +346,12 @@ dotnet run --project src/DocuMind.Worker
 dotnet test --solution DocuMind.slnx
 ```
 
-254 tests; no network access or API key is needed.
+276 tests; no network access or API key is needed.
 
 | Project | What it covers |
 |---|---|
-| `tests/DocuMind.UnitTests` (134) | Chunking, citation parsing, grounding, keyword ranking (BM25), cost estimates, format handlers (including corrupt and mislabelled files), Markdown sanitising, endpoint policy, and architecture rules. |
-| `tests/DocuMind.IntegrationTests` (120) | Real services on a temporary SQLite database: sign-in, CSRF, security headers, upload, indexing, retries, restart recovery, deletion, retrieval, keyword-only mode, chat, citations, cross-user access, prompt injection, invalid keys, timeouts, empty retrieval, large documents, duplicates. |
+| `tests/DocuMind.UnitTests` (144) | Chunking, citation parsing, grounding, keyword ranking (BM25), cost estimates, format handlers (including corrupt and mislabelled files), Markdown sanitising, endpoint policy, mail settings, and architecture rules. |
+| `tests/DocuMind.IntegrationTests` (132) | Real services on a temporary SQLite database: sign-in, password reset (by file and over SMTP to a stand-in mail server), CSRF, security headers, upload, indexing, retries, restart recovery, deletion, retrieval, keyword-only mode, chat, citations, cross-user access, prompt injection, invalid keys, timeouts, empty retrieval, large documents, duplicates. |
 
 The AI provider is replaced in two ways: an in-memory `IAiClientFactory` for most tests, and the FakeOpenAI server
 for tests of the real OpenAI adapter over HTTP.
@@ -370,6 +403,7 @@ Microsoft packages are used wherever one exists. The others, and why:
 | `Markdig` + `HtmlSanitizer` | Markdown to HTML, then an allow-list sanitiser. .NET has neither built in. |
 | `Microsoft.ML.Tokenizers` | Microsoft's tokenizer, for token budgets. |
 | `Serilog` | Required by the brief. |
+| `MailKit` | Sends password reset messages over SMTP. Microsoft's documentation recommends it over the built-in `SmtpClient`. |
 | `xunit.v3` | Tests. |
 
 ## Known limitations
