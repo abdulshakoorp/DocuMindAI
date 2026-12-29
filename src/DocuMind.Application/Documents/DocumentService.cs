@@ -24,6 +24,9 @@ public sealed record ChunkView(Guid Id, int Order, string Content, int? PageStar
 
 public sealed record DocumentContent(Stream Stream, string FileName, string ContentType, string Format);
 
+/// <summary>The cloud file or web address a document was imported from.</summary>
+public sealed record DocumentSource(string Provider, string FileId, string? Revision);
+
 public sealed class DocumentService(
     IAppDbContextFactory contexts,
     IFileStorage files,
@@ -40,7 +43,9 @@ public sealed class DocumentService(
 
     /// <summary>Validates and stores a file, then queues it. Text extraction happens later, in the background.</summary>
     /// <param name="replaceDocumentId">Adds a new version to this document instead of creating one.</param>
-    public async Task<DocumentView> UploadAsync(Guid ownerId, Guid knowledgeBaseId, string? fileName, Stream content, Guid? replaceDocumentId = null, CancellationToken ct = default)
+    /// <param name="source">Where the file came from, or null for a file from the user's computer.</param>
+    public async Task<DocumentView> UploadAsync(Guid ownerId, Guid knowledgeBaseId, string? fileName, Stream content, Guid? replaceDocumentId = null,
+        DocumentSource? source = null, CancellationToken ct = default)
     {
         var name = Text.SafeFileName(fileName);
         var extension = Path.GetExtension(name).ToLowerInvariant();
@@ -65,14 +70,17 @@ public sealed class DocumentService(
                 throw new ValidationException($"The content of \"{name}\" is not a valid {handler.Format} file.");
             }
         }
-        return await StoreAsync(ownerId, knowledgeBaseId, replaceDocumentId, name, handler, staged, ct);
+        return await StoreAsync(ownerId, knowledgeBaseId, replaceDocumentId, name, handler, staged, source, ct);
     }
 
     private async Task<DocumentView> StoreAsync(Guid ownerId, Guid knowledgeBaseId, Guid? replaceDocumentId, string name,
-        IDocumentFormatHandler handler, IStagedFile staged, CancellationToken ct)
+        IDocumentFormatHandler handler, IStagedFile staged, DocumentSource? source, CancellationToken ct)
     {
         await using var db = await contexts.CreateAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        // Changes nothing, but locks the row, so that simultaneous uploads to one knowledge base wait for each other's duplicate check.
+        await db.KnowledgeBases.Where(k => k.Id == knowledgeBaseId && k.OwnerId == ownerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(k => k.UpdatedAtUtc, k => k.UpdatedAtUtc), ct);
         var document = await FindTargetAsync(db, ownerId, knowledgeBaseId, replaceDocumentId, ct);
 
         var duplicate = await db.Documents
@@ -98,6 +106,10 @@ public sealed class DocumentService(
         document.ContentHash = staged.Sha256;
         document.SizeBytes = staged.SizeBytes;
         document.Status = DocumentStatus.Uploaded;
+        // Describes the current version, so replacing an imported file with one from the computer ends the link to the cloud.
+        document.SourceProvider = source?.Provider;
+        document.SourceFileId = source?.FileId;
+        document.SourceRevision = source?.Revision;
 
         var storageKey = await staged.CommitAsync(ownerId, document.Id, document.CurrentVersionNumber, ct);
         try
@@ -125,7 +137,7 @@ public sealed class DocumentService(
             throw;
         }
         signal.Notify();
-        audit.Record(replaceDocumentId is null ? "document.uploaded" : "document.replaced", ownerId, document.Id.ToString());
+        audit.Record(source != null ? "document.imported" : replaceDocumentId is null ? "document.uploaded" : "document.replaced", ownerId, document.Id.ToString());
         return ToView(document, null);
     }
 

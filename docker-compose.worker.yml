@@ -2,7 +2,7 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.worker.yml up --build
 #
-# Both containers must share the data volume, because SQLite is a file. Keep them on the same machine:
+# Both containers must share the data volume, which holds the uploaded files. With SQLite, keep them on the same machine:
 # SQLite's locking is not reliable on network file systems.
 services:
   web:
@@ -18,6 +18,8 @@ services:
     image: documind-worker
     restart: unless-stopped
     environment:
+      Database__Provider: ${DOCUMIND_DB_PROVIDER:-Sqlite}
+      Database__ConnectionString: ${DOCUMIND_DB_CONNECTION:-}
       Processing__MaxConcurrency: ${DOCUMIND_WORKER_CONCURRENCY:-2}
       KeyProtection__CertificatePath: ${DOCUMIND_KEY_CERT_PATH:-}
       KeyProtection__CertificatePassword: ${DOCUMIND_KEY_CERT_PASSWORD:-}

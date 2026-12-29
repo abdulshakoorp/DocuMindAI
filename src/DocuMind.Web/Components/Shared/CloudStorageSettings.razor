@@ -1,0 +1,120 @@
+@inherits UserComponentBase
+@inject CloudConnectionService Connections
+@inject IJSRuntime JS
+
+<h2 id="cloud-storage">Cloud storage</h2>
+<p class="hint">
+    Connect a service to import documents from it. DocuMind can only read your files, and copies only the ones you select.
+    Uploading from your computer works without this.
+</p>
+<ErrorAlert Message="@Error" />
+@if (_notice != null)
+{
+    <div class="alert @(_noticeIsGood ? "good" : "warn")" role="status">@_notice</div>
+}
+<ul class="cards">
+    @foreach (var service in _services ?? [])
+    {
+        <li class="card" @key="service.Key">
+            <h3>
+                @service.Name
+                @if (!service.IsConfigured)
+                {
+                    <span class="badge muted">Not set up</span>
+                }
+                else if (service.NeedsReconnect)
+                {
+                    <span class="badge bad">Reconnect needed</span>
+                }
+                else if (service.IsConnected)
+                {
+                    <span class="badge good">Connected</span>
+                }
+            </h3>
+            @if (service.IsConnected)
+            {
+                <dl class="facts">
+                    <dt>Account</dt><dd>@service.AccountName</dd>
+                    <dt>Connected</dt><dd>@Format.Date(service.ConnectedAtUtc!.Value)</dd>
+                </dl>
+            }
+            else if (!service.IsConfigured)
+            {
+                <p class="hint">An administrator has to register DocuMind with @service.Name first. The README explains how, under "Cloud storage".</p>
+            }
+            <div class="row">
+                @if (service.IsConfigured && (!service.IsConnected || service.NeedsReconnect))
+                {
+                    @* target: a full page load, because this address is not a page of the app *@
+                    <a class="button primary" target="_top" href="/cloud-storage/@service.Key/connect">@(service.NeedsReconnect ? "Reconnect" : "Connect")</a>
+                }
+                @if (service.IsConnected)
+                {
+                    <button type="button" class="button danger-outline" @onclick="() => DisconnectAsync(service)">Disconnect</button>
+                }
+            </div>
+        </li>
+    }
+</ul>
+<ConfirmDialog @ref="_confirm" />
+
+@code {
+    private IReadOnlyList<CloudServiceView>? _services;
+    private ConfirmDialog _confirm = default!;
+    private string? _notice;
+    private bool _noticeIsGood;
+    private bool _shown;
+
+    [SupplyParameterFromQuery(Name = "cloud")]
+    private string? Service { get; set; }
+
+    [SupplyParameterFromQuery(Name = "result")]
+    private string? Result { get; set; }
+
+    protected override async Task LoadAsync()
+    {
+        _services = await Connections.ListAsync(UserId, Leaving);
+        if (_services.FirstOrDefault(s => s.Key == Service) is not { } service)
+        {
+            return;
+        }
+        _noticeIsGood = Result == "Connected" && service.IsConnected;
+        _notice = _noticeIsGood ? $"{service.Name} is connected. Open a knowledge base and select Import from cloud."
+            : !Enum.TryParse<CloudFailure>(Result, out var failure) ? null
+            : failure switch
+            {
+                CloudFailure.Declined => $"{service.Name} was not connected, because permission to read files was not given.",
+                CloudFailure.SignInExpired => $"The sign-in to {service.Name} took too long or was already used. Connect again.",
+                CloudFailure.NotConfigured => $"{service.Name} is not set up on this server.",
+                CloudFailure.Timeout or CloudFailure.Unavailable or CloudFailure.RateLimited => $"{service.Name} could not be reached. Try again in a few minutes.",
+                _ => $"{service.Name} did not complete the sign-in. Try again. If it keeps failing, an administrator should check the setup.",
+            };
+    }
+
+    /// <summary>The user comes back from the service to the top of a long page, so the outcome is brought into view.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_notice != null && !_shown)
+        {
+            _shown = true;
+            await JS.InvokeVoidAsync("DocuMind.scrollIntoView", "cloud-storage");
+        }
+    }
+
+    private async Task DisconnectAsync(CloudServiceView service)
+    {
+        if (!await _confirm.AskAsync($"Disconnect {service.Name}?", "DocuMind forgets its access to this account. Documents you already imported are kept.", "Disconnect"))
+        {
+            return;
+        }
+        _notice = null;
+        var revoked = false;
+        if (await RunAsync(async () => revoked = await Connections.DisconnectAsync(UserId, service.Key)))
+        {
+            _noticeIsGood = true;
+            _notice = revoked ? $"{service.Name} is disconnected."
+                : $"{service.Name} is disconnected and DocuMind has deleted its access. You can also remove DocuMind from the connected apps in your {service.Name} account.";
+            _services = await Connections.ListAsync(UserId, Leaving);
+        }
+    }
+}

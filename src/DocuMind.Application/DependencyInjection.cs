@@ -1,5 +1,6 @@
 using DocuMind.Application.Ai;
 using DocuMind.Application.Chat;
+using DocuMind.Application.Cloud;
 using DocuMind.Application.Common;
 using DocuMind.Application.Documents;
 using DocuMind.Application.Ingestion;
@@ -33,6 +34,8 @@ public static class DependencyInjection
         services.AddSingleton<Chunker>();
         services.AddSingleton<DocumentProcessor>();
         services.AddSingleton<DocumentService>();
+        services.AddSingleton<CloudConnectionService>();
+        services.AddSingleton<CloudImportService>();
         services.AddSingleton<KnowledgeBaseService>();
         services.AddSingleton<IKeywordSearch, EfKeywordSearch>();
         services.AddSingleton<RetrievalService>();

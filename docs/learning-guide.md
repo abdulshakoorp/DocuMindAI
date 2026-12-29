@@ -231,8 +231,8 @@ If no embedding model is configured, this step is skipped and the document is in
 
 ### Step 4: save chunks and vectors
 
-- The chunk text goes into the `DocumentChunks` table of the SQLite database.
-- The vectors go into a **vector table** provided by the `sqlite-vec` extension, through [SqliteVecVectorStore.cs](../src/DocuMind.Infrastructure/Vectors/SqliteVecVectorStore.cs).
+- The chunk text goes into the `DocumentChunks` table of the database (SQL Server, or SQLite if you choose it).
+- The vectors go into a **vector table** in the same database. SQL Server 2025 has a built-in `vector` type, used by [SqlServerVectorStore.cs](../src/DocuMind.Infrastructure/Vectors/SqlServerVectorStore.cs). SQLite gets one from the `sqlite-vec` extension, used by [SqliteVecVectorStore.cs](../src/DocuMind.Infrastructure/Vectors/SqliteVecVectorStore.cs).
 
 Both are written in the same database transaction, so a chunk never exists without its vector or the other way round.
 
@@ -423,21 +423,21 @@ flowchart TD
     Worker[DocuMind.Worker<br/>optional separate worker] --> App
     App[DocuMind.Application<br/>all the logic: chunking, retrieval, chat]
     App --> Domain[DocuMind.Domain<br/>the data shapes]
-    Infra[DocuMind.Infrastructure<br/>SQLite, sqlite-vec, files, OpenAI SDK] --> App
+    Infra[DocuMind.Infrastructure<br/>SQL Server, SQLite, files, OpenAI SDK] --> App
 ```
 
 - **Domain** defines the data: documents, chunks, conversations, messages, citations, jobs.
-- **Application** holds all the logic and knows nothing about SQLite or OpenAI. It only knows interfaces such as `IVectorStore`, `IKeywordSearch` and `IAiClientFactory`.
+- **Application** holds all the logic and knows nothing about SQL Server, SQLite or OpenAI. It only knows interfaces such as `IVectorStore`, `IKeywordSearch` and `IAiClientFactory`.
 - **Infrastructure** implements those interfaces with real technology.
 - **Web** is the user interface, built with Blazor.
 
-The benefit is concrete: the plan is to move from SQLite to SQL Server with pgvector later. Only Infrastructure has to change. A test in [ArchitectureTests.cs](../tests/DocuMind.UnitTests/ArchitectureTests.cs) fails if a layer references something it should not.
+The benefit is concrete: the project began on SQLite and later moved to SQL Server, vectors included. Almost all of that change was in Infrastructure; chunking, retrieval and chat stayed as they were. A test in [ArchitectureTests.cs](../tests/DocuMind.UnitTests/ArchitectureTests.cs) fails if a layer references something it should not.
 
 ### The vector store
 
-[IVectorStore.cs](../src/DocuMind.Application/Abstractions/IVectorStore.cs) has just five operations: add vectors, delete a document's vectors, search, count, and a health check. The current implementation stores vectors in SQLite using the `sqlite-vec` extension.
+[IVectorStore.cs](../src/DocuMind.Application/Abstractions/IVectorStore.cs) has just five operations: add vectors, delete a document's vectors, search, count, and a health check. There are two implementations, one for SQL Server and one for SQLite, and the same set of tests runs against both.
 
-Its search is **brute force**: it compares the question with every one of your vectors. That is exact and simple, and fast enough for a personal library (about 80 ms over 20,000 vectors). It gets slower in a straight line as you add documents, and the app logs a warning above 50,000 vectors. Large systems use approximate indexes (such as HNSW) that skip most comparisons; that is part of what pgvector would add.
+Its search is **brute force**: it compares the question with every one of your vectors. That is exact and simple, and fast enough for a personal library (about 80 ms over 20,000 vectors). It gets slower in a straight line as you add documents, and the app logs a warning above 50,000 vectors. Large systems use approximate indexes (such as HNSW) that skip most comparisons; SQL Server and dedicated vector databases offer them too, at the price of sometimes missing a match.
 
 ### Ownership
 
@@ -468,7 +468,7 @@ The tests do not call a real AI provider. They use a small stand-in server in [t
 | Chunking | [Ingestion/Chunker.cs](../src/DocuMind.Application/Ingestion/Chunker.cs) |
 | The document pipeline | [Ingestion/DocumentProcessor.cs](../src/DocuMind.Application/Ingestion/DocumentProcessor.cs) |
 | The job queue | [Ingestion/JobQueue.cs](../src/DocuMind.Application/Ingestion/JobQueue.cs) |
-| Storing and searching vectors | [Vectors/SqliteVecVectorStore.cs](../src/DocuMind.Infrastructure/Vectors/SqliteVecVectorStore.cs) |
+| Storing and searching vectors | [Vectors/SqlServerVectorStore.cs](../src/DocuMind.Infrastructure/Vectors/SqlServerVectorStore.cs), [Vectors/SqliteVecVectorStore.cs](../src/DocuMind.Infrastructure/Vectors/SqliteVecVectorStore.cs) |
 | Keyword search and BM25 | [Retrieval/KeywordSearch.cs](../src/DocuMind.Application/Retrieval/KeywordSearch.cs) |
 | Hybrid search and RRF | [Retrieval/RetrievalService.cs](../src/DocuMind.Application/Retrieval/RetrievalService.cs) |
 | The prompt | [Chat/PromptBuilder.cs](../src/DocuMind.Application/Chat/PromptBuilder.cs) |

@@ -1,6 +1,6 @@
 # ADR 0001 — DocuMind AI architecture
 
-- **Status:** Accepted
+- **Status:** Accepted. Sections 4, 5 and 12 are superseded by [ADR 0002](0002-sql-server.md): SQL Server 2025 is now the default for data and vectors, and pgvector is no longer planned.
 - **Date:** 2026-12-24
 - **Scope:** first iteration (SQLite + sqlite-vec), with a designed path to SQL Server + pgvector
 

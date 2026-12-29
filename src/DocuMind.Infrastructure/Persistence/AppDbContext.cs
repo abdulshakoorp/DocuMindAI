@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace DocuMind.Infrastructure.Persistence;
 
 /// <summary>The model is provider-neutral: no column types, SQL fragments or provider annotations.</summary>
-public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider time)
+public class AppDbContext(DbContextOptions options, TimeProvider time)
     : IdentityDbContext<ApplicationUser, IdentityRole<Guid>, Guid>(options), IAppDbContext
 {
     public DbSet<AIProviderConfiguration> AIProviderConfigurations => Set<AIProviderConfiguration>();
@@ -25,6 +25,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider t
     public DbSet<MessageCitation> MessageCitations => Set<MessageCitation>();
     public DbSet<AIUsageLog> AIUsageLogs => Set<AIUsageLog>();
     public DbSet<ApplicationSetting> ApplicationSettings => Set<ApplicationSetting>();
+    public DbSet<CloudConnection> CloudConnections => Set<CloudConnection>();
 
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
@@ -86,6 +87,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider t
         {
             e.Property(x => x.ContentHash).HasMaxLength(64);
             e.Property(x => x.StatusMessage).HasMaxLength(1000);
+            e.Property(x => x.SourceFileId).HasMaxLength(400);
             // Documents are deleted one by one, so that files and vectors go with them.
             e.HasOne(x => x.KnowledgeBase).WithMany(x => x.Documents).HasForeignKey(x => x.KnowledgeBaseId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.OwnerId, x.KnowledgeBaseId, x.ContentHash });
@@ -139,6 +141,11 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider t
         {
             e.Property(x => x.Value).HasMaxLength(4000);
             e.HasIndex(x => new { x.OwnerId, x.Key }).IsUnique();
+        });
+        Owned<CloudConnection>(builder, e =>
+        {
+            e.Property(x => x.EncryptedRefreshToken).HasMaxLength(int.MaxValue);
+            e.HasIndex(x => new { x.OwnerId, x.Provider }).IsUnique();
         });
     }
 

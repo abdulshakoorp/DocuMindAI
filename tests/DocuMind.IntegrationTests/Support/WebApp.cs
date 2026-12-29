@@ -17,6 +17,8 @@ public partial class WebApp : WebApplicationFactory<Program>
 {
     public string Root { get; } = Path.Combine(Path.GetTempPath(), "documind-tests", "web-" + Guid.NewGuid().ToString("N"));
 
+    private readonly TestDatabase _database = TestDatabase.Default();
+
     protected virtual IEnumerable<(string Key, string Value)> Settings => [];
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -28,7 +30,7 @@ public partial class WebApp : WebApplicationFactory<Program>
         builder.UseSetting("Uploads:MaxFileSizeMb", "1");
         builder.UseSetting("RateLimits:SignInAttemptsPerMinute", "1000");
         builder.UseSetting("Serilog:MinimumLevel:Default", "Warning");
-        foreach (var (key, value) in Settings)
+        foreach (var (key, value) in _database.Settings.Concat(Settings))
         {
             builder.UseSetting(key, value);
         }
@@ -108,6 +110,7 @@ public partial class WebApp : WebApplicationFactory<Program>
     public override async ValueTask DisposeAsync()
     {
         await base.DisposeAsync();
+        await _database.ReleaseAsync();
         SqliteConnection.ClearAllPools();
         try
         {

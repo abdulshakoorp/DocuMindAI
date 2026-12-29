@@ -11,6 +11,9 @@ services:
     ports:
       - "127.0.0.1:${DOCUMIND_PORT:-8080}:8080"   # local only. Put a TLS reverse proxy in front before exposing it.
     environment:
+      # SQLite in the data volume by default. To use a SQL Server 2025, set both values in .env.
+      Database__Provider: ${DOCUMIND_DB_PROVIDER:-Sqlite}
+      Database__ConnectionString: ${DOCUMIND_DB_CONNECTION:-}
       Auth__AllowRegistration: ${DOCUMIND_ALLOW_REGISTRATION:-true}
       Uploads__MaxFileSizeMb: ${DOCUMIND_MAX_FILE_MB:-100}
       # Set to true only behind a reverse proxy you control, so the app sees the visitor's address and HTTPS.
@@ -18,6 +21,16 @@ services:
       # Optional: encrypt the key ring with a certificate (see README, "Protecting the encryption keys").
       KeyProtection__CertificatePath: ${DOCUMIND_KEY_CERT_PATH:-}
       KeyProtection__CertificatePassword: ${DOCUMIND_KEY_CERT_PASSWORD:-}
+      # Optional: import from cloud storage (see README, "Cloud storage"). A service without values is switched off.
+      CloudStorage__PublicUrl: ${DOCUMIND_PUBLIC_URL:-}
+      CloudStorage__OneDrive__ClientId: ${DOCUMIND_ONEDRIVE_CLIENT_ID:-}
+      CloudStorage__OneDrive__ClientSecret: ${DOCUMIND_ONEDRIVE_CLIENT_SECRET:-}
+      CloudStorage__OneDrive__Tenant: ${DOCUMIND_ONEDRIVE_TENANT:-common}
+      CloudStorage__GoogleDrive__ClientId: ${DOCUMIND_GOOGLEDRIVE_CLIENT_ID:-}
+      CloudStorage__GoogleDrive__ClientSecret: ${DOCUMIND_GOOGLEDRIVE_CLIENT_SECRET:-}
+      CloudStorage__Dropbox__ClientId: ${DOCUMIND_DROPBOX_CLIENT_ID:-}
+      CloudStorage__Dropbox__ClientSecret: ${DOCUMIND_DROPBOX_CLIENT_SECRET:-}
+      LinkImport__Enabled: ${DOCUMIND_LINK_IMPORT:-true}
     volumes:
       - documind-data:/data
     healthcheck:

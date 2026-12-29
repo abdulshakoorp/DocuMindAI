@@ -17,10 +17,10 @@ public sealed class DatabaseOptions
 {
     public const string Section = "Database";
 
-    /// <summary>Only "Sqlite" is implemented. "SqlServer" is the designed extension; see the README appendix.</summary>
-    public string Provider { get; set; } = "Sqlite";
+    /// <summary>"SqlServer" (2025 or later) or "Sqlite". Application data and vectors always live in the same database.</summary>
+    public string Provider { get; set; } = "SqlServer";
 
-    /// <summary>Optional. Defaults to documind.db in the storage root.</summary>
+    /// <summary>Required for SQL Server. For SQLite it defaults to documind.db in the storage root.</summary>
     public string? ConnectionString { get; set; }
 }
 

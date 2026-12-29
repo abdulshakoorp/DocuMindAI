@@ -1,0 +1,66 @@
+@inject Microsoft.Extensions.Options.IOptions<UploadOptions> UploadOptions
+@inject IJSRuntime JS
+
+@if (_open)
+{
+    <div class="overlay">
+        <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="link-title" tabindex="-1" @ref="_dialog" @onkeydown="OnKey">
+            <h2 id="link-title">Import from link</h2>
+            <div class="form">
+                <label>Web addresses, one per line <textarea class="input" rows="4" spellcheck="false" placeholder="https://www.example.com/files/report.pdf" @bind="_text" @bind:event="oninput"></textarea></label>
+                <span class="hint">Each address must open the file itself without signing in. Links that share a file from OneDrive or Google Drive open a page instead, so use Import from cloud for those.</span>
+            </div>
+            <div class="row end">
+                <span class="hint" role="status">@(Links.Count > Limit ? $"The most at a time is {Limit}." : null)</span>
+                <button type="button" class="button" @onclick="Close">Cancel</button>
+                <button type="button" class="button primary" disabled="@(Links.Count == 0 || Links.Count > Limit)" @onclick="ConfirmAsync">Import</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private ElementReference _dialog;
+    private string _text = "";
+    private bool _open;
+    private bool _focus;
+
+    [Parameter, EditorRequired]
+    public EventCallback<IReadOnlyList<string>> OnPicked { get; set; }
+
+    private int Limit => UploadOptions.Value.MaxFilesPerSelection;
+
+    private IReadOnlyList<string> Links => _text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct().ToList();
+
+    public void Open()
+    {
+        (_open, _focus, _text) = (true, true, "");
+        StateHasChanged();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_open && _focus)
+        {
+            _focus = false;
+            await JS.InvokeVoidAsync("DocuMind.focus", _dialog);
+        }
+    }
+
+    private void OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            Close();
+        }
+    }
+
+    private void Close() => _open = false;
+
+    private async Task ConfirmAsync()
+    {
+        var links = Links;
+        Close();
+        await OnPicked.InvokeAsync(links);
+    }
+}

@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using DocuMind.Application.Abstractions;
 using DocuMind.Infrastructure.Persistence;
@@ -19,7 +20,7 @@ internal sealed class SqliteVecVectorStore(SqliteConnectionSettings settings, IO
     private const string TablePrefix = "vec_chunks_";
     private const int MaxDimensions = 8192; // sqlite-vec limit
     private const int MaxTopK = 4096; // sqlite-vec limit
-    private long _lastWarningAt;
+    private readonly VectorCountWarning _warning = new(options, logger);
 
     public async Task UpsertAsync(IReadOnlyList<VectorRecord> records, DbTransaction? transaction = null, CancellationToken cancellationToken = default)
     {
@@ -83,7 +84,7 @@ internal sealed class SqliteVecVectorStore(SqliteConnectionSettings settings, IO
                 await insert.ExecuteNonQueryAsync(cancellationToken);
             }
         }
-        WarnIfLarge(await CountAllAsync(session, cancellationToken));
+        _warning.Check(await CountAllAsync(session, cancellationToken));
         await session.CommitAsync(cancellationToken);
     }
 
@@ -181,13 +182,19 @@ internal sealed class SqliteVecVectorStore(SqliteConnectionSettings settings, IO
         }
     }
 
-    private void WarnIfLarge(long count)
+    /// <summary>Reads every vector, for copying to another store.</summary>
+    internal async IAsyncEnumerable<VectorRecord> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        // Warn when the limit is crossed, and again after each further 10% rather than on every batch.
-        if (count > options.Value.WarnAtChunkCount && count > Interlocked.Read(ref _lastWarningAt) * 1.1)
+        await using var session = await OpenAsync(null, write: false, cancellationToken);
+        foreach (var table in await ListTablesAsync(session, cancellationToken))
         {
-            Interlocked.Exchange(ref _lastWarningAt, count);
-            logger.LogWarning("The vector store holds {VectorCount} vectors, above the recommended {Limit}. Search scans all of a user's vectors, so answers will slow down. Consider moving to pgvector", count, options.Value.WarnAtChunkCount);
+            await using var command = session.Command($"SELECT chunk_id, owner_id, knowledge_base_id, document_id, index_run_id, embedding_model, embedding FROM {table}");
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                yield return new VectorRecord(Guid.Parse(reader.GetString(0)), Guid.Parse(reader.GetString(1)), Guid.Parse(reader.GetString(2)), Guid.Parse(reader.GetString(3)),
+                    Guid.Parse(reader.GetString(4)), reader.GetString(5), MemoryMarshal.Cast<byte, float>(reader.GetFieldValue<byte[]>(6)).ToArray());
+            }
         }
     }
 
@@ -266,6 +273,22 @@ internal sealed class SqliteVecVectorStore(SqliteConnectionSettings settings, IO
                 }
                 await connection.DisposeAsync();
             }
+        }
+    }
+}
+
+/// <summary>Logs when a store grows past the size at which scanning every vector stays quick.</summary>
+internal sealed class VectorCountWarning(IOptions<VectorStoreOptions> options, ILogger logger)
+{
+    private long _lastWarningAt;
+
+    public void Check(long count)
+    {
+        // Warn when the limit is crossed, and again after each further 10% rather than on every batch.
+        if (count > options.Value.WarnAtChunkCount && count > Interlocked.Read(ref _lastWarningAt) * 1.1)
+        {
+            Interlocked.Exchange(ref _lastWarningAt, count);
+            logger.LogWarning("The vector store holds {VectorCount} vectors, above the recommended {Limit}. Search compares a question with all of a user's vectors, so answers will slow down", count, options.Value.WarnAtChunkCount);
         }
     }
 }

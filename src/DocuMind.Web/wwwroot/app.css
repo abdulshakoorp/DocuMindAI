@@ -172,6 +172,16 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); }
 .dropzone { display: grid; gap: .25rem; justify-items: center; padding: 1.5rem; margin: 1rem 0; border: 2px dashed var(--border); border-radius: var(--radius); background: var(--surface); text-align: center; cursor: pointer; }
 .dropzone.dragging, .dropzone:hover, .dropzone:focus-within { border-color: var(--accent); background: var(--info-bg); }
 .dropzone input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.import-row { margin: -.35rem 0 1rem; justify-content: center; }
+.dialog.wide { max-width: 720px; display: flex; flex-direction: column; max-height: min(85dvh, 760px); }
+.dialog textarea.input { min-height: 6rem; }
+.breadcrumb { display: flex; flex-wrap: wrap; gap: .25rem .5rem; margin-bottom: .5rem; }
+.cloud-files { list-style: none; margin: 0 0 .75rem; padding: 0; overflow-y: auto; min-height: 8rem; border: 1px solid var(--border); border-radius: 8px; }
+.cloud-files li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem .75rem; align-items: center; padding: .45rem .7rem; }
+.cloud-files li + li { border-top: 1px solid var(--border); }
+.cloud-files .name { overflow-wrap: anywhere; text-align: left; }
+.cloud-files .reason { grid-column: 1 / -1; }
+.cloud-files li.blocked .name { color: var(--text-2); }
 .uploads { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: .4rem; }
 .uploads li { display: grid; grid-template-columns: minmax(0, 2fr) auto minmax(0, 3fr); gap: .75rem; align-items: center; }
 .uploads .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -32,3 +32,25 @@ public sealed class AiProviderException(AiFailure failure, string message, Excep
     public AiFailure Failure { get; } = failure;
     public bool IsTransient => Failure is AiFailure.RateLimited or AiFailure.Timeout or AiFailure.Unavailable;
 }
+
+public enum CloudFailure
+{
+    NotConfigured,
+    NotConnected,
+    SignInExpired,
+    Declined,
+
+    /// <summary>The service refused the token. The user has to connect again if a new token is refused as well.</summary>
+    ReconnectNeeded,
+    NotFound,
+    NotPermitted,
+    RateLimited,
+    Timeout,
+    Unavailable,
+    Rejected,
+}
+
+public sealed class CloudStorageException(CloudFailure failure, string message, Exception? inner = null) : AppException(message, inner)
+{
+    public CloudFailure Failure { get; } = failure;
+}

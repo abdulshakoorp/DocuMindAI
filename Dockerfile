@@ -24,10 +24,11 @@ ARG PROJECT=DocuMind.Web
 WORKDIR /app
 COPY --from=build /app ./
 
-# All state lives in one folder: database, uploaded files, encryption keys and logs. Mount a volume here.
+# All state lives in one folder: SQLite database, uploaded files, encryption keys and logs. Mount a volume here.
 RUN mkdir /data && chown $APP_UID /data
 VOLUME /data
 ENV Storage__RootPath=/data \
+    Database__Provider=Sqlite \
     ASPNETCORE_HTTP_PORTS=8080 \
     DOTNET_gcServer=0 \
     APP_DLL=${PROJECT}.dll

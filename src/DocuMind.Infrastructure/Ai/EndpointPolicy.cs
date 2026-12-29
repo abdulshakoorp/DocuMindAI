@@ -44,14 +44,27 @@ internal sealed class EndpointPolicy(IOptionsMonitor<AiOptions> options)
         return provider == AiProviderKind.AzureOpenAI ? $"{uri.GetLeftPart(UriPartial.Authority)}/openai/v1" : uri.AbsoluteUri.TrimEnd('/');
     }
 
-    public async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
+    public ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken) =>
+        ConnectAsync(context.DnsEndPoint, options.CurrentValue.EffectiveAllowedHosts, options.CurrentValue.TrustedPrivateHosts, cancellationToken);
+
+    /// <summary>Connects to an allowed host at a public address, or to a trusted one at any address.</summary>
+    internal static async ValueTask<Stream> ConnectAsync(DnsEndPoint endpoint, IEnumerable<string> allowedHosts, IEnumerable<string> trustedPrivateHosts, CancellationToken cancellationToken)
     {
-        var (host, port) = (context.DnsEndPoint.Host, context.DnsEndPoint.Port);
-        var trusted = IsTrustedPrivate(host, port);
-        if (!trusted && !IsAllowed(host, port))
+        var (host, port) = (endpoint.Host, endpoint.Port);
+        var trusted = IsTrustedPrivate(trustedPrivateHosts, host, port);
+        if (!trusted && !Matches(allowedHosts, host, port))
         {
             throw new EndpointBlockedException(host);
         }
+        return await ConnectAsync(host, port, trusted, cancellationToken);
+    }
+
+    /// <summary>Connects to any host at a public address, or to a trusted one at any address.</summary>
+    internal static ValueTask<Stream> ConnectPublicAsync(DnsEndPoint endpoint, IEnumerable<string> trustedPrivateHosts, CancellationToken cancellationToken) =>
+        ConnectAsync(endpoint.Host, endpoint.Port, IsTrustedPrivate(trustedPrivateHosts, endpoint.Host, endpoint.Port), cancellationToken);
+
+    private static async ValueTask<Stream> ConnectAsync(string host, int port, bool trusted, CancellationToken cancellationToken)
+    {
         var addresses = await Dns.GetHostAddressesAsync(host, cancellationToken);
         var usable = trusted ? addresses : addresses.Where(a => !IsPrivate(a)).ToArray();
         if (usable.Length == 0)
@@ -71,7 +84,10 @@ internal sealed class EndpointPolicy(IOptionsMonitor<AiOptions> options)
         }
     }
 
-    private bool IsAllowed(string host, int port) => options.CurrentValue.EffectiveAllowedHosts.Any(rule =>
+    private bool IsAllowed(string host, int port) => Matches(options.CurrentValue.EffectiveAllowedHosts, host, port);
+
+    /// <summary>Whether one of the rules ("host", "*.host" or either with ":port") covers the host.</summary>
+    internal static bool Matches(IEnumerable<string> rules, string host, int port) => rules.Any(rule =>
     {
         var separator = rule.LastIndexOf(':');
         var (ruleHost, rulePort) = separator > 0 && int.TryParse(rule[(separator + 1)..], out var p) ? (rule[..separator], p) : (rule, 443);
@@ -80,7 +96,9 @@ internal sealed class EndpointPolicy(IOptionsMonitor<AiOptions> options)
             : host.Equals(ruleHost, StringComparison.OrdinalIgnoreCase));
     });
 
-    private bool IsTrustedPrivate(string host, int port) => options.CurrentValue.TrustedPrivateHosts.Contains($"{host}:{port}", StringComparer.OrdinalIgnoreCase);
+    private bool IsTrustedPrivate(string host, int port) => IsTrustedPrivate(options.CurrentValue.TrustedPrivateHosts, host, port);
+
+    internal static bool IsTrustedPrivate(IEnumerable<string> trusted, string host, int port) => trusted.Contains($"{host}:{port}", StringComparer.OrdinalIgnoreCase);
 
     internal static bool IsPrivate(IPAddress address)
     {

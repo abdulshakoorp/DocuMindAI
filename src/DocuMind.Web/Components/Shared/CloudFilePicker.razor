@@ -1,0 +1,212 @@
+@inherits UserComponentBase
+@inject CloudConnectionService Connections
+@inject CloudImportService Imports
+@inject Microsoft.Extensions.Options.IOptions<UploadOptions> UploadOptions
+@inject IJSRuntime JS
+
+@if (_open)
+{
+    <div class="overlay">
+        <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="cloud-title" tabindex="-1" @ref="_dialog" @onkeydown="OnKey">
+            <h2 id="cloud-title">Import from cloud</h2>
+            @if (_services is { Count: 0 })
+            {
+                <p>No cloud storage is connected yet. Connect OneDrive, Google Drive or Dropbox in <a href="/settings#cloud-storage">Settings</a>.</p>
+            }
+            else if (_services != null)
+            {
+                <div class="row" role="group" aria-label="Cloud storage service">
+                    @foreach (var service in _services)
+                    {
+                        <button type="button" class="button @(service.Key == _service?.Key ? "primary" : null)" aria-pressed="@(service.Key == _service?.Key ? "true" : "false")"
+                                @onclick="() => SelectAsync(service)">@service.Name</button>
+                    }
+                </div>
+                <p class="hint">@_service?.AccountName</p>
+                <nav class="breadcrumb" aria-label="Folder">
+                    <button type="button" class="link" @onclick="() => GoToAsync(0)">All files</button>
+                    @for (var i = 0; i < _path.Count; i++)
+                    {
+                        var depth = i + 1;
+                        <span aria-hidden="true">/</span>
+                        <button type="button" class="link" aria-current="@(depth == _path.Count ? "location" : null)" @onclick="() => GoToAsync(depth)">@_path[i].Name</button>
+                    }
+                </nav>
+                <ErrorAlert Message="@Error" />
+                <ul class="cloud-files" aria-busy="@(_loading ? "true" : "false")">
+                    @foreach (var entry in _entries)
+                    {
+                        <li @key="entry.Id" class="@(entry.Blocked != null ? "blocked" : null)">
+                            @if (entry.IsFolder)
+                            {
+                                <button type="button" class="link name" disabled="@_loading" @onclick="() => OpenFolderAsync(entry)">📁 @entry.Name</button>
+                            }
+                            else
+                            {
+                                <label class="check">
+                                    <input type="checkbox" disabled="@(entry.Blocked != null || (!_selected.ContainsKey(entry.Id) && _selected.Count >= Limit))"
+                                           checked="@_selected.ContainsKey(entry.Id)" @onchange="e => Toggle(entry, (bool)e.Value!)" />
+                                    <span class="name">@entry.Name</span>
+                                </label>
+                                <span class="hint">@(entry.SizeBytes is { } size ? Format.Bytes(size) : "")</span>
+                            }
+                            @if (entry.Blocked != null)
+                            {
+                                <span class="hint reason">@entry.Blocked</span>
+                            }
+                        </li>
+                    }
+                    @if (_loading)
+                    {
+                        <li class="hint">Loading…</li>
+                    }
+                    else if (_nextPage != null)
+                    {
+                        <li><button type="button" class="link" @onclick="() => LoadPageAsync(_nextPage)">Show more</button></li>
+                    }
+                    else if (_entries.Count == 0 && Error is null)
+                    {
+                        <li class="hint">This folder is empty.</li>
+                    }
+                </ul>
+            }
+            <div class="row end">
+                @if (_services is { Count: > 0 })
+                {
+                    <span class="hint" role="status">@_selected.Count selected@(_selected.Count >= Limit ? $" (the most at a time is {Limit})" : "")</span>
+                }
+                <button type="button" class="button" @onclick="Close">Cancel</button>
+                @if (_services is { Count: > 0 })
+                {
+                    <button type="button" class="button primary" disabled="@(_selected.Count == 0)" @onclick="ConfirmAsync">Import</button>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private readonly List<CloudEntry> _path = [];
+    private readonly List<CloudEntry> _entries = [];
+    private readonly Dictionary<string, CloudEntry> _selected = [];
+    private IReadOnlyList<CloudServiceView>? _services;
+    private CloudServiceView? _service;
+    private ElementReference _dialog;
+    private string? _nextPage;
+    private bool _open;
+    private bool _focus;
+    private bool _loading;
+    private int _request;
+
+    [Parameter, EditorRequired]
+    public EventCallback<CloudSelection> OnPicked { get; set; }
+
+    private int Limit => UploadOptions.Value.MaxFilesPerSelection;
+
+    public async Task OpenAsync()
+    {
+        (_open, _focus, _services) = (true, true, null);
+        StateHasChanged();
+        await RunAsync(async () => _services = (await Connections.ListAsync(UserId, Leaving)).Where(s => s is { IsConfigured: true, IsConnected: true }).ToList());
+        if (_services?.FirstOrDefault(s => s.Key == _service?.Key) is null && _services is { Count: > 0 })
+        {
+            await SelectAsync(_services[0]);
+        }
+        else if (_service != null && _services is { Count: > 0 })
+        {
+            await GoToAsync(_path.Count);
+        }
+        StateHasChanged();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_open && _focus)
+        {
+            _focus = false;
+            await JS.InvokeVoidAsync("DocuMind.focus", _dialog);
+        }
+    }
+
+    private void OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            Close();
+        }
+    }
+
+    private void Close()
+    {
+        _open = false;
+        _selected.Clear();
+    }
+
+    private async Task SelectAsync(CloudServiceView service)
+    {
+        // One service per import, so the selection does not carry over.
+        _service = service;
+        _selected.Clear();
+        await GoToAsync(0);
+    }
+
+    private Task OpenFolderAsync(CloudEntry folder)
+    {
+        _path.Add(folder);
+        return GoToAsync(_path.Count);
+    }
+
+    private Task GoToAsync(int depth)
+    {
+        _path.RemoveRange(depth, _path.Count - depth);
+        _entries.Clear();
+        return LoadPageAsync(null);
+    }
+
+    private async Task LoadPageAsync(string? page)
+    {
+        var request = ++_request;
+        (_loading, _nextPage) = (true, null);
+        CloudListing? listing = null;
+        await RunAsync(async () =>
+        {
+            try
+            {
+                listing = await Imports.BrowseAsync(UserId, _service!.Key, _path.LastOrDefault()?.Id, page, Leaving);
+            }
+            catch (AppException) when (request != _request)
+            {
+                // The folder the user has already left needs no error message.
+            }
+        });
+        if (request != _request)
+        {
+            return; // the user has moved on to another folder
+        }
+        _loading = false;
+        if (listing != null)
+        {
+            _entries.AddRange(listing.Entries.Where(e => _entries.All(x => x.Id != e.Id)));
+            _nextPage = listing.NextPage;
+        }
+    }
+
+    private void Toggle(CloudEntry entry, bool on)
+    {
+        if (on && _selected.Count < Limit)
+        {
+            _selected[entry.Id] = entry;
+        }
+        else
+        {
+            _selected.Remove(entry.Id);
+        }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        var selection = new CloudSelection(_service!.Key, _selected.Values.ToList());
+        Close();
+        await OnPicked.InvokeAsync(selection);
+    }
+}

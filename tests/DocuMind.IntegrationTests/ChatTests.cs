@@ -356,6 +356,69 @@ public sealed class ChatTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_slow_query_rewrite_does_not_hold_up_the_answer()
+    {
+        await using var app = await TestApp.CreateAsync(("Rag:RewriteTimeoutSeconds", "1"));
+        var (userId, kb, _) = await app.SeedAsync("handbook.md", Sample.Handbook);
+        var (_, events) = await app.AskAsync(userId, kb, "How is overtime paid?");
+        var never = new TaskCompletionSource();
+        app.Ai.BeforeReply = system => system.StartsWith("Rewrite", StringComparison.Ordinal) ? never.Task : Task.CompletedTask;
+
+        var (answer, _) = await app.AskAsync(userId, kb, "And on a public holiday?", events.OfType<ChatStarted>().Single().ConversationId)
+            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        Assert.Equal(MessageStatus.Completed, answer.Status);
+        Assert.Contains("2.5 times", answer.Content);
+    }
+
+    [Fact]
+    public async Task Stopping_during_the_query_rewrite_stops_the_question()
+    {
+        var (userId, kb, _) = await _app.SeedAsync("handbook.md", Sample.Handbook);
+        var (_, events) = await _app.AskAsync(userId, kb, "How is overtime paid?");
+        using var stop = new CancellationTokenSource();
+        _app.Ai.BeforeReply = _ =>
+        {
+            stop.Cancel();
+            return new TaskCompletionSource().Task;
+        };
+
+        var request = new ChatRequest(events.OfType<ChatStarted>().Single().ConversationId, [kb], false, "And on a public holiday?");
+        var stopped = new List<ChatEvent>();
+        await foreach (var item in _app.Chat.SendAsync(userId, request, stop.Token))
+        {
+            stopped.Add(item);
+        }
+
+        Assert.Equal(MessageStatus.Stopped, stopped.OfType<ChatCompleted>().Single().Message.Status);
+    }
+
+    [Fact]
+    public async Task A_question_sent_while_the_previous_one_is_still_being_answered_is_kept()
+    {
+        var (userId, kb, _) = await _app.SeedAsync("handbook.md", Sample.Handbook);
+        var release = new TaskCompletionSource();
+        _app.Ai.BeforeReply = _ => release.Task;
+        await using var first = _app.Chat.SendAsync(userId, new ChatRequest(null, [kb], false, "How is overtime paid?")).GetAsyncEnumerator();
+        Assert.True(await first.MoveNextAsync());
+        var id = Assert.IsType<ChatStarted>(first.Current).ConversationId;
+
+        // The user reloads the page and asks something else, and that answer arrives first.
+        _app.Ai.BeforeReply = null;
+        var (second, _) = await _app.AskAsync(userId, kb, "How many vacation days are there?", id);
+        release.SetResult();
+        while (await first.MoveNextAsync())
+        {
+        }
+
+        var messages = (await _app.Conversations.GetAsync(userId, id)).Messages;
+        Assert.Equal([MessageRole.User, MessageRole.Assistant, MessageRole.User, MessageRole.Assistant], messages.Select(m => m.Role));
+        Assert.Equal(("How is overtime paid?", "How many vacation days are there?"), (messages[0].Content, messages[2].Content));
+        Assert.Contains("1.5 times", messages[1].Content);
+        Assert.Equal(second.Id, messages[3].Id);
+    }
+
+    [Fact]
     public async Task Regenerating_replaces_the_last_answer()
     {
         var (userId, kb, _) = await _app.SeedAsync("handbook.md", Sample.Handbook);

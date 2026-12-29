@@ -10,5 +10,6 @@
     <Project Path="tests/DocuMind.UnitTests/DocuMind.UnitTests.csproj" />
     <Project Path="tests/DocuMind.IntegrationTests/DocuMind.IntegrationTests.csproj" />
     <Project Path="tests/DocuMind.FakeOpenAI/DocuMind.FakeOpenAI.csproj" />
+    <Project Path="tests/DocuMind.FakeCloud/DocuMind.FakeCloud.csproj" />
   </Folder>
 </Solution>

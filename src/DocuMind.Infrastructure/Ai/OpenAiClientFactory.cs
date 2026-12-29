@@ -6,6 +6,7 @@ using DocuMind.Application.Abstractions;
 using DocuMind.Application.Common;
 using DocuMind.Domain;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAI;
 
@@ -21,18 +22,18 @@ internal sealed class OpenAiClientFactory : IAiClientFactory, IDisposable
     private readonly AiOptions _options;
     private readonly HttpClient _http;
 
-    public OpenAiClientFactory(EndpointPolicy policy, IOptions<AiOptions> options)
+    public OpenAiClientFactory(EndpointPolicy policy, IOptions<AiOptions> options, ILogger<OpenAiClientFactory> logger)
     {
         _policy = policy;
         _options = options.Value;
-        _http = new HttpClient(new SocketsHttpHandler
+        _http = new HttpClient(new ProviderCallLogger(new SocketsHttpHandler
         {
             ConnectCallback = policy.ConnectAsync,
             AllowAutoRedirect = false, // a redirect could leave the allowed host
             UseProxy = false, // a proxy would resolve the host itself and bypass the address check
             UseCookies = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-        })
+        }, logger))
         {
             Timeout = Timeout.InfiniteTimeSpan, // the SDK applies NetworkTimeout, which suits streaming
         };

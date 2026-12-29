@@ -2,6 +2,7 @@
 @inherits UserComponentBase
 @inject KnowledgeBaseService KnowledgeBases
 @inject DocumentService Documents
+@inject CloudImportService CloudImports
 @inject ProviderSettingsService Providers
 @inject Microsoft.Extensions.Options.IOptions<UploadOptions> UploadOptions
 @inject UiState Ui
@@ -31,6 +32,14 @@
             <strong>Drop files here, or select them</strong>
             <span class="hint">@string.Join(", ", Documents.SupportedExtensions.Select(e => e.TrimStart('.').ToUpperInvariant())) · up to @UploadOptions.Value.MaxFileSizeMb MB each</span>
         </label>
+        <div class="row import-row">
+            <span class="hint">Files stored online?</span>
+            <button type="button" class="button" disabled="@_importing" @onclick="() => _picker.OpenAsync()">@(_importing ? "Importing…" : "Import from cloud")</button>
+            @if (CloudImports.LinksEnabled)
+            {
+                <button type="button" class="button" disabled="@_importing" @onclick="() => _linkDialog.Open()">Import from link</button>
+            }
+        </div>
 
         @if (_uploads.Count > 0)
         {
@@ -39,14 +48,18 @@
                 {
                     <li @key="upload.Id" class="@(upload.Failed ? "failed" : null)">
                         <span class="name">@upload.Name</span>
-                        <span class="hint">@Format.Bytes(upload.Size)</span>
+                        <span class="hint">@(upload.Size > 0 ? Format.Bytes(upload.Size) : null)</span>
                         @if (upload.Message != null)
                         {
                             <span class="@(upload.Failed ? "bad-text" : "hint")">@upload.Message</span>
                         }
+                        else if (upload.Size == 0)
+                        {
+                            <progress aria-label="Transfer progress"></progress>
+                        }
                         else
                         {
-                            <progress max="100" value="@upload.Percent" aria-label="Upload progress">@upload.Percent%</progress>
+                            <progress max="100" value="@upload.Percent" aria-label="Transfer progress">@upload.Percent%</progress>
                         }
                     </li>
                 }
@@ -61,7 +74,7 @@
 
     @if (_documents is { Count: 0 })
     {
-        <p class="hint">No documents yet. Upload one to make it searchable.</p>
+        <p class="hint">No documents yet. Upload or import one to make it searchable.</p>
     }
     else if (_documents != null)
     {
@@ -129,12 +142,14 @@
     }
 </div>
 <ConfirmDialog @ref="_confirm" />
+<CloudFilePicker @ref="_picker" OnPicked="ImportFilesAsync" />
+<LinkImportDialog @ref="_linkDialog" OnPicked="ImportLinksAsync" />
 
 @code {
     private sealed class Upload
     {
         public required string Id { get; init; }
-        public required string Name { get; init; }
+        public required string Name { get; set; }
         public long Size { get; init; }
         public int Percent { get; set; }
         public bool Done { get; set; }
@@ -151,6 +166,9 @@
     private ElementReference _zone;
     private ElementReference _fileInput;
     private bool _attached;
+    private CloudFilePicker _picker = default!;
+    private LinkImportDialog _linkDialog = default!;
+    private bool _importing;
 
     [Parameter]
     public Guid Id { get; set; }
@@ -173,7 +191,8 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!_attached && _knowledgeBase != null)
+        // The id is set once the upload area has been drawn, which can be later than the moment the knowledge base was loaded.
+        if (!_attached && _zone.Id != null)
         {
             _attached = true;
             _self = DotNetObjectReference.Create(this);
@@ -232,6 +251,70 @@
         {
             await ActAsync(() => Documents.DeleteAsync(UserId, document.Id));
             Ui.NotifyKnowledgeBasesChanged();
+        }
+    }
+
+    private Task ImportFilesAsync(CloudSelection selection) => ImportAsync(selection.Files, f => f.Name, f => f.SizeBytes,
+        (file, progress) => CloudImports.ImportAsync(UserId, selection.Provider, Id, file.Id, progress, Leaving));
+
+    private Task ImportLinksAsync(IReadOnlyList<string> links) => ImportAsync(links, link => link, _ => null,
+        (link, progress) => CloudImports.ImportLinkAsync(UserId, Id, link, progress, Leaving));
+
+    /// <summary>One file at a time, like uploads. Files that have not started are dropped when the user leaves the page.</summary>
+    private async Task ImportAsync<T>(IReadOnlyList<T> files, Func<T, string> name, Func<T, long?> size, Func<T, IProgress<long>, Task<CloudImportResult>> import)
+    {
+        _importing = true;
+        var transfers = files.Select(f => (File: f, Transfer: new Upload { Id = Guid.NewGuid().ToString("N"), Name = name(f), Size = size(f) ?? 0 })).ToList();
+        _uploads.AddRange(transfers.Select(t => t.Transfer));
+        foreach (var (file, transfer) in transfers)
+        {
+            if (Leaving.IsCancellationRequested)
+            {
+                return;
+            }
+            try
+            {
+                var progress = new ImportProgress(size(file), percent => _ = InvokeAsync(() => OnUploadProgress(transfer.Id, percent)));
+                // Off the circuit's own thread, so that a large file does not make the page unresponsive.
+                var result = await Task.Run(() => import(file, progress), Leaving);
+                transfer.Name = result.Name;
+                transfer.Message = result.Outcome switch
+                {
+                    CloudImportOutcome.Unchanged => "Already in this knowledge base and unchanged.",
+                    CloudImportOutcome.Updated => "Imported as a new version. Processing continues in the background.",
+                    _ => "Imported. Processing continues in the background.",
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                transfer.Failed = true;
+                transfer.Message = Describe(ex);
+            }
+            transfer.Done = true;
+            await RefreshAsync();
+            StateHasChanged();
+        }
+        _importing = false;
+        Ui.NotifyKnowledgeBasesChanged();
+    }
+
+    /// <summary>Reports whole percentages, so that a fast download does not flood the connection to the browser.</summary>
+    private sealed class ImportProgress(long? size, Action<int> report) : IProgress<long>
+    {
+        private int _last;
+
+        public void Report(long value)
+        {
+            var percent = size > 0 ? (int)Math.Min(100, value * 100 / size.Value) : 0;
+            if (percent > _last)
+            {
+                _last = percent;
+                report(percent);
+            }
         }
     }
 

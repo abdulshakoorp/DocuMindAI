@@ -47,7 +47,7 @@ internal static class DocumentEndpoints
             if (ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition) && disposition.IsFileDisposition())
             {
                 var fileName = disposition.FileNameStar.HasValue ? disposition.FileNameStar.Value : disposition.FileName.Value;
-                var document = await documents.UploadAsync(context.User.GetUserId(), knowledgeBaseId, fileName, section.Body, replace, ct);
+                var document = await documents.UploadAsync(context.User.GetUserId(), knowledgeBaseId, fileName, section.Body, replace, ct: ct);
                 return Results.Ok(new { document.Id, document.Name });
             }
         }

@@ -43,16 +43,19 @@ public sealed class ManualTime : TimeProvider
 }
 
 /// <summary>
-/// The real application and infrastructure services on a throw-away SQLite database with sqlite-vec. Only the AI provider is
+/// The real application and infrastructure services on a throw-away database (see <see cref="TestDatabase"/>). Only the AI provider is
 /// replaced. Background jobs run when a test calls <see cref="RunJobsAsync"/>, which keeps tests deterministic.
 /// </summary>
 public sealed class TestApp : IAsyncDisposable
 {
     private readonly ServiceProvider _services;
 
-    private TestApp(ServiceProvider services, string root)
+    private readonly TestDatabase _database;
+
+    private TestApp(ServiceProvider services, string root, TestDatabase database)
     {
         _services = services;
+        _database = database;
         Root = root;
     }
 
@@ -86,6 +89,12 @@ public sealed class TestApp : IAsyncDisposable
         {
             values[key] = value;
         }
+        var database = values.TryGetValue("Database:Provider", out var provider) && provider == "SqlServer" ? TestDatabase.SqlServer()
+            : provider is null ? TestDatabase.Default() : TestDatabase.Sqlite;
+        foreach (var (key, value) in database.Settings)
+        {
+            values[key] = value;
+        }
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
 
         var services = new ServiceCollection();
@@ -94,18 +103,19 @@ public sealed class TestApp : IAsyncDisposable
         services.AddSingleton<IHostEnvironment>(new TestEnvironment(root));
         services.AddSingleton<TimeProvider>(new ManualTime());
         services.AddDocuMind(configuration);
+        services.AddCloudStorage();
         if (fakeProvider)
         {
             services.RemoveAll<IAiClientFactory>();
             services.AddSingleton<IAiClientFactory>(new FakeAiClientFactory());
         }
 
-        var provider = services.BuildServiceProvider();
-        foreach (var service in provider.GetServices<IHostedService>().OfType<IHostedLifecycleService>())
+        var built = services.BuildServiceProvider();
+        foreach (var service in built.GetServices<IHostedService>().OfType<IHostedLifecycleService>())
         {
             await service.StartingAsync(CancellationToken.None); // applies migrations and checks the vector store
         }
-        return new TestApp(provider, root);
+        return new TestApp(built, root, database);
     }
 
     public async Task<Guid> CreateUserAsync(string name = "alice", bool withAi = true)
@@ -172,6 +182,7 @@ public sealed class TestApp : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _services.DisposeAsync();
+        await _database.ReleaseAsync();
         SqliteConnection.ClearAllPools();
         try
         {

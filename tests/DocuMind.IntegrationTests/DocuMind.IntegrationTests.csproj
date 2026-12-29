@@ -8,6 +8,7 @@
     <PackageReference Include="xunit.v3" />
     <ProjectReference Include="..\..\src\DocuMind.Web\DocuMind.Web.csproj" />
     <ProjectReference Include="..\DocuMind.FakeOpenAI\DocuMind.FakeOpenAI.csproj" />
+    <ProjectReference Include="..\DocuMind.FakeCloud\DocuMind.FakeCloud.csproj" />
     <Compile Include="..\Shared\SampleFiles.cs" Link="Support\SampleFiles.cs" />
     <Using Include="Xunit" />
   </ItemGroup>

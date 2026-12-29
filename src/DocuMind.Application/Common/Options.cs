@@ -12,6 +12,10 @@ public sealed class UploadOptions
     [Range(1, 200)]
     public int MaxFilesPerSelection { get; set; } = 20;
 
+    /// <summary>Per user. Uploads from the computer have their own limit, which is applied to the request.</summary>
+    [Range(1, 10_000)]
+    public int MaxCloudImportsPerMinute { get; set; } = 60;
+
     public long MaxFileSizeBytes => MaxFileSizeMb * 1024L * 1024L;
 }
 
@@ -67,6 +71,10 @@ public sealed class RagOptions
 
     /// <summary>Use the chat model to turn follow-ups into standalone search queries.</summary>
     public bool RewriteFollowUps { get; set; } = true;
+
+    /// <summary>Longest wait for that query. After it, the previous and the new question are searched as they are.</summary>
+    [Range(1, 100)]
+    public int RewriteTimeoutSeconds { get; set; } = 5;
 
     /// <summary>Replace uncited answers with the "not found" reply when general knowledge is off.</summary>
     public bool RequireCitations { get; set; } = true;

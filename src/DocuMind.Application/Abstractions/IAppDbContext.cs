@@ -19,6 +19,7 @@ public interface IAppDbContext : IAsyncDisposable
     DbSet<MessageCitation> MessageCitations { get; }
     DbSet<AIUsageLog> AIUsageLogs { get; }
     DbSet<ApplicationSetting> ApplicationSettings { get; }
+    DbSet<CloudConnection> CloudConnections { get; }
 
     DatabaseFacade Database { get; }
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);

@@ -29,10 +29,15 @@ public sealed class WebTests(WebApp app) : IClassFixture<WebApp>
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/live")).StatusCode);
         var ready = await client.GetAsync("/health/ready");
         Assert.Equal((HttpStatusCode.OK, "Healthy"), (ready.StatusCode, await ready.Content.ReadAsStringAsync()));
-        Assert.True(File.Exists(Path.Combine(app.Root, "documind.db")));
+        await using var db = await app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        Assert.Equal(!db.Database.IsSqlite(), db.Database.IsSqlServer());
+        Assert.Equal(db.Database.IsSqlite(), File.Exists(Path.Combine(app.Root, "documind.db")));
+        if (!db.Database.IsSqlite())
+        {
+            return;
+        }
 
         // Asked of the database itself: the -wal file comes and goes as connections close, so its presence proves nothing.
-        await using var db = await app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
         Assert.Equal("wal", db.Database.SqlQueryRaw<string>("PRAGMA journal_mode").AsEnumerable().Single());
     }
 

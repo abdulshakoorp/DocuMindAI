@@ -40,20 +40,26 @@ public abstract class UserComponentBase : ComponentBase, IDisposable
             await action();
             return true;
         }
-        catch (AppException ex)
-        {
-            Error = ex.Message;
-        }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is OperationCanceledException || IsDisposed)
         {
             // The user left the page.
         }
         catch (Exception ex)
         {
-            Loggers.CreateLogger(GetType()).LogError(ex, "An action on {Page} failed", GetType().Name);
-            Error = "Something went wrong. Try again.";
+            Error = Describe(ex);
         }
         return false;
+    }
+
+    /// <summary>The message to show for a failure. Unexpected ones are logged, and their details stay out of the page.</summary>
+    protected string Describe(Exception ex)
+    {
+        if (ex is AppException)
+        {
+            return ex.Message;
+        }
+        Loggers.CreateLogger(GetType()).LogError(ex, "An action on {Page} failed", GetType().Name);
+        return "Something went wrong. Try again.";
     }
 
     public void Dispose()

@@ -33,6 +33,13 @@ public class Document : OwnedEntity
     public string? EmbeddingModel { get; set; }
     public DateTime? IndexedAtUtc { get; set; }
 
+    /// <summary>The cloud storage service the current version was imported from, "link" for a web address, or null if it was uploaded.</summary>
+    public string? SourceProvider { get; set; }
+    public string? SourceFileId { get; set; }
+
+    /// <summary>The state of the cloud file at the time of the import, used to tell whether it has changed since.</summary>
+    public string? SourceRevision { get; set; }
+
     public ICollection<DocumentVersion> Versions { get; } = [];
 }
 

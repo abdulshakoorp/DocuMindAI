@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace DocuMind.IntegrationTests;
 
 /// <summary>
-/// The behaviour every vector store must have. To test a new store, such as PgVectorVectorStore, add a subclass that
+/// The behaviour every vector store must have. To test a new store, add a subclass that
 /// returns it from <see cref="CreateStoreAsync"/>; all of these tests then run against it.
 /// </summary>
 public abstract class VectorStoreContractTests : IAsyncLifetime
@@ -147,6 +147,27 @@ public abstract class VectorStoreContractTests : IAsyncLifetime
         Assert.Equal(2, health.VectorCount);
     }
 
+    [Theory]
+    [InlineData(1536)]
+    [InlineData(1998)]
+    [InlineData(1999)]
+    [InlineData(3072)]
+    [InlineData(8192)]
+    public async Task Scores_are_exact_cosine_similarity_at_every_length(int dimensions)
+    {
+        var random = new Random(dimensions);
+        float[] Next() => Enumerable.Range(0, dimensions).Select(_ => (float)(random.NextDouble() * 4 - 1)).ToArray();
+        static double Cosine(float[] a, float[] b) => a.Zip(b, (x, y) => (double)x * y).Sum() / Math.Sqrt(a.Sum(x => (double)x * x) * b.Sum(x => (double)x * x));
+        var question = Next();
+        var vectors = Enumerable.Range(0, 5).ToDictionary(_ => Guid.NewGuid(), _ => Next());
+        await Store.UpsertAsync(vectors.Select(v => Record(v.Value, v.Key)).ToList());
+
+        var hits = await SearchAsync(question);
+
+        Assert.Equal(vectors.OrderByDescending(v => Cosine(v.Value, question)).Select(v => v.Key), hits.Select(h => h.ChunkId));
+        Assert.All(hits, h => Assert.Equal(Cosine(vectors[h.ChunkId], question), h.Score, 0.00001));
+    }
+
     [Fact]
     public async Task Empty_and_invalid_input_is_handled()
     {
@@ -174,26 +195,28 @@ public abstract class VectorStoreContractTests : IAsyncLifetime
     }
 }
 
-public sealed class SqliteVecVectorStoreTests : VectorStoreContractTests
+/// <summary>Adds what a store inside the application database must do: its writes join the caller's transaction.</summary>
+public abstract class SharedDatabaseVectorStoreTests(string provider) : VectorStoreContractTests
 {
-    private TestApp _app = default!;
+    private TestApp? _app;
+
+    protected TestApp App => _app!;
 
     protected override async Task<IVectorStore> CreateStoreAsync()
     {
-        _app = await TestApp.CreateAsync();
+        _app = await TestApp.CreateAsync(("Database:Provider", provider));
         return _app.Vectors;
     }
 
-    public override ValueTask DisposeAsync() => _app.DisposeAsync();
+    public override ValueTask DisposeAsync() => _app?.DisposeAsync() ?? ValueTask.CompletedTask;
 
-    /// <summary>Specific to a store that shares the application database: its writes join the caller's transaction.</summary>
     [Fact]
     public async Task Writes_join_the_callers_transaction_and_roll_back_with_it()
     {
         var kept = Record(Vector(1, 0, 0));
         await Store.UpsertAsync([kept]);
 
-        await using (var db = await _app.Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        await using (var db = await App.Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
         {
             await using var transaction = await db.Database.BeginTransactionAsync();
             await Store.UpsertAsync([Record(Vector(0, 1, 0))], transaction.GetDbTransaction());
@@ -204,13 +227,53 @@ public sealed class SqliteVecVectorStoreTests : VectorStoreContractTests
 
         Assert.Equal([kept.ChunkId], (await SearchAsync(Vector(1, 1, 0))).Select(h => h.ChunkId));
     }
+}
 
+public sealed class SqliteVecVectorStoreTests() : SharedDatabaseVectorStoreTests("Sqlite")
+{
     [Fact]
     public async Task The_database_runs_in_wal_mode_with_the_extension_loaded_on_every_connection()
     {
-        await using var db = await _app.Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        await using var db = await App.Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
 
         Assert.Equal("wal", await db.Database.SqlQueryRaw<string>("PRAGMA journal_mode").ToListAsync().ContinueWith(t => t.Result.Single()));
         Assert.StartsWith("v", (await db.Database.SqlQueryRaw<string>("SELECT vec_version() AS Value").ToListAsync()).Single());
+    }
+}
+
+public sealed class SqlServerVectorStoreTests() : SharedDatabaseVectorStoreTests("SqlServer")
+{
+    [Fact]
+    public async Task Several_writers_can_create_the_table_for_a_new_vector_length_at_once()
+    {
+        var records = Enumerable.Range(1, 8).Select(i => Record(Vector(1, i))).ToList();
+
+        await Task.WhenAll(records.Select(r => Store.UpsertAsync([r])));
+
+        Assert.Equal(8, (await SearchAsync(Vector(1, 1))).Count);
+    }
+
+    [Fact]
+    public async Task Cancelled_work_is_reported_as_cancelled_and_not_as_a_database_failure()
+    {
+        await Store.UpsertAsync([Record(Vector(1, 0, 0))]);
+        await using var db = await App.Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        static CancellationToken Soon() => new CancellationTokenSource(TimeSpan.FromSeconds(0.5)).Token;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => db.Database.ExecuteSqlRawAsync("WAITFOR DELAY '00:00:20'", Soon()));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => db.Database.SqlQueryRaw<int>("WAITFOR DELAY '00:00:20'; SELECT 1 AS Value").ToListAsync(Soon()));
+
+        // The first delete is not committed, so the second has to wait for it.
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await Store.DeleteByDocumentAsync(Owner, Doc, transaction: transaction.GetDbTransaction());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Store.DeleteByDocumentAsync(Owner, Doc, cancellationToken: Soon()));
+    }
+
+    [Fact]
+    public async Task Readers_do_not_wait_for_a_document_that_is_being_indexed()
+    {
+        await using var db = await App.Get<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+
+        Assert.True((await db.Database.SqlQueryRaw<bool>("SELECT is_read_committed_snapshot_on AS Value FROM sys.databases WHERE database_id = DB_ID()").ToListAsync()).Single());
     }
 }

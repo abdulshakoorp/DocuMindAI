@@ -8,7 +8,9 @@ using DocuMind.Domain;
 using DocuMind.FakeOpenAI;
 using DocuMind.IntegrationTests.Support;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace DocuMind.IntegrationTests;
 
@@ -141,6 +143,49 @@ public sealed class OpenAiAdapterTests : IAsyncLifetime
             _app.Get<IAiClientFactory>().CreateEmbeddingGenerator(connection, FakeAi.EmbeddingModel).GenerateAsync(["text"]));
 
         Assert.Equal(AiFailure.BlockedEndpoint, error.Failure);
+    }
+
+    [Fact]
+    public async Task Waits_demanded_by_the_provider_are_logged_without_keys_or_text()
+    {
+        await using var busy = WebApplication.CreateSlimBuilder().Build();
+        busy.Urls.Add("http://127.0.0.1:0");
+        busy.Run(context =>
+        {
+            context.Response.StatusCode = 429;
+            context.Response.Headers.RetryAfter = "1";
+            return context.Response.WriteAsync("limit reached for sk-test-1234567890abcd");
+        });
+        await busy.StartAsync(TestContext.Current.CancellationToken);
+        var port = new Uri(busy.Urls.Single()).Port;
+        await using var app = await TestApp.CreateAsync(fakeProvider: false, ("Ai:TrustedPrivateHosts:0", $"127.0.0.1:{port}"), ("Ai:MaxRetries", "1"));
+        using var log = new LogCollector();
+        app.Get<ILoggerFactory>().AddProvider(log);
+        var connection = new AiConnection(AiProviderKind.OpenAICompatible, $"http://127.0.0.1:{port}/v1", "sk-test-1234567890abcd");
+
+        var error = await Assert.ThrowsAsync<AiProviderException>(() =>
+            app.Get<IAiClientFactory>().CreateChatClient(connection, FakeAi.ChatModel).GetResponseAsync("private words"));
+
+        Assert.Equal(AiFailure.RateLimited, error.Failure);
+        var waits = log.Lines.Where(l => l.Contains("HTTP 429", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, waits.Count); // the request and its automatic repetition
+        Assert.All(waits, l => Assert.Contains("asked to wait 1", l));
+        Assert.DoesNotContain(log.Lines, l => l.Contains("sk-test", StringComparison.Ordinal) || l.Contains("private words", StringComparison.Ordinal));
+    }
+
+    private sealed class LogCollector : ILoggerProvider, ILogger
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Lines { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Lines.Enqueue(formatter(state, exception) + exception);
+
+        public void Dispose()
+        {
+        }
     }
 
     [Fact]

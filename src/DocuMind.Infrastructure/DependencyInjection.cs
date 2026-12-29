@@ -2,6 +2,7 @@ using System.Security.Cryptography.X509Certificates;
 using DocuMind.Application;
 using DocuMind.Application.Abstractions;
 using DocuMind.Infrastructure.Ai;
+using DocuMind.Infrastructure.Cloud;
 using DocuMind.Infrastructure.Email;
 using DocuMind.Infrastructure.Formats;
 using DocuMind.Infrastructure.Persistence;
@@ -41,6 +42,8 @@ public static class DependencyInjection
         services.AddSingleton<IAuditLog, AuditLog>();
         services.AddSingleton<EndpointPolicy>();
         services.AddSingleton<IAiClientFactory, OpenAiClientFactory>();
+        services.AddOptions<LinkImportOptions>().BindConfiguration(LinkImportOptions.Section).ValidateDataAnnotations().ValidateOnStart();
+        services.AddSingleton<ILinkDownloader, LinkDownloader>();
 
         // A new document format needs only a new handler here.
         services.AddSingleton<IDocumentFormatHandler, PdfHandler>();
@@ -62,6 +65,18 @@ public static class DependencyInjection
         return services;
     }
 
+    /// <summary>Lets users import documents from cloud storage. A new service needs only a new provider here.</summary>
+    public static IServiceCollection AddCloudStorage(this IServiceCollection services)
+    {
+        services.AddOptions<CloudStorageOptions>().BindConfiguration(CloudStorageOptions.Section).ValidateDataAnnotations().ValidateOnStart();
+        services.AddSingleton<IValidateOptions<CloudStorageOptions>, CloudStorageOptionsValidator>();
+        services.AddSingleton<CloudHttp>();
+        services.AddSingleton<ICloudStorageProvider, OneDriveProvider>();
+        services.AddSingleton<ICloudStorageProvider, GoogleDriveProvider>();
+        services.AddSingleton<ICloudStorageProvider, DropboxProvider>();
+        return services;
+    }
+
     /// <summary>Sends account messages, such as password reset links, in the background of this process.</summary>
     public static IServiceCollection AddEmail(this IServiceCollection services)
     {
@@ -76,23 +91,34 @@ public static class DependencyInjection
         return services;
     }
 
-    /// <summary>The only place that chooses a database and a vector store. The SQL Server + pgvector swap adds a case here.</summary>
+    /// <summary>The only place that chooses a database and a vector store.</summary>
     private static void AddPersistence(IServiceCollection services, IConfiguration configuration)
     {
-        var provider = configuration.GetSection(DatabaseOptions.Section).Get<DatabaseOptions>()?.Provider ?? "Sqlite";
+        var provider = configuration.GetSection(DatabaseOptions.Section).Get<DatabaseOptions>()?.Provider ?? new DatabaseOptions().Provider;
         switch (provider)
         {
             case "Sqlite":
-                services.AddSingleton(p => new SqliteConnectionSettings(
-                    p.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString ?? $"Data Source={p.GetRequiredService<DataPaths>().Database}"));
+                // An unset variable in a container arrives as an empty string.
+                services.AddSingleton(p => new SqliteConnectionSettings(p.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString is { Length: > 0 } configured
+                    ? configured : $"Data Source={p.GetRequiredService<DataPaths>().Database}"));
                 services.AddSingleton<SqliteConnectionSetup>();
                 services.AddDbContextFactory<AppDbContext>((p, options) => options
                     .UseSqlite(p.GetRequiredService<SqliteConnectionSettings>().ConnectionString)
                     .AddInterceptors(p.GetRequiredService<SqliteConnectionSetup>()));
                 services.AddSingleton<IVectorStore, SqliteVecVectorStore>();
                 break;
+            case "SqlServer":
+                services.AddSingleton(p => new SqlServerConnectionSettings(p.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString));
+                // Connection-level retries are built into the driver. EF's own retry strategy is left off because it does not allow the explicit transactions used here.
+                services.AddDbContextFactory<SqlServerAppDbContext>((p, options) => options
+                    .UseSqlServer(p.GetRequiredService<SqlServerConnectionSettings>().ConnectionString)
+                    .AddInterceptors(new SqlServerCancellation()));
+                services.AddSingleton<IDbContextFactory<AppDbContext>, SqlServerContextFactory>();
+                services.AddScoped<AppDbContext>(p => p.GetRequiredService<SqlServerAppDbContext>());
+                services.AddSingleton<IVectorStore, SqlServerVectorStore>();
+                break;
             default:
-                throw new InvalidOperationException($"Database:Provider \"{provider}\" is not supported. This version supports \"Sqlite\".");
+                throw new InvalidOperationException($"Database:Provider \"{provider}\" is not supported. Use \"SqlServer\" or \"Sqlite\".");
         }
         services.AddSingleton<IAppDbContextFactory, AppDbContextFactory>();
         services.AddHostedService<DatabaseInitializer>();

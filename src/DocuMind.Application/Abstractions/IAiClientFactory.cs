@@ -22,11 +22,17 @@ public interface IAiClientFactory
     Task<IReadOnlyList<string>> ListModelsAsync(AiConnection connection, CancellationToken cancellationToken = default);
 }
 
-/// <summary>Encrypts secrets at rest. Ciphertext is bound to its owner.</summary>
+public enum SecretKind
+{
+    ApiKey,
+    CloudToken,
+}
+
+/// <summary>Encrypts secrets at rest. Ciphertext is bound to its owner and to its kind.</summary>
 public interface ISecretProtector
 {
-    string Protect(Guid ownerId, string plaintext);
-    string Unprotect(Guid ownerId, string ciphertext);
+    string Protect(Guid ownerId, string plaintext, SecretKind kind = SecretKind.ApiKey);
+    string Unprotect(Guid ownerId, string ciphertext, SecretKind kind = SecretKind.ApiKey);
 }
 
 /// <summary>Security-relevant events. Details must not contain secrets or document content.</summary>

@@ -23,6 +23,9 @@ public sealed class FakeAiClientFactory : IAiClientFactory
     /// <summary>Called before each embedding request with its 1-based number. Return an exception to fail that request.</summary>
     public Func<int, Exception?>? EmbeddingFailure { get; set; }
 
+    /// <summary>Awaited before each chat reply. Receives the system message. Lets a test hold an answer back.</summary>
+    public Func<string, Task>? BeforeReply { get; set; }
+
     public Exception? ChatFailure { get; set; }
     public TimeSpan TokenDelay { get; set; }
     public bool ReportUsage { get; set; } = true;
@@ -73,6 +76,10 @@ public sealed class FakeAiClientFactory : IAiClientFactory
             if (owner.ChatFailure is { } failure)
             {
                 throw failure;
+            }
+            if (owner.BeforeReply is { } wait)
+            {
+                await wait(list[0].Text).WaitAsync(cancellationToken);
             }
             var reply = (owner.Reply ?? FakeAi.Reply)(list[0].Text, list[^1].Text);
             foreach (var word in reply.Split(' '))

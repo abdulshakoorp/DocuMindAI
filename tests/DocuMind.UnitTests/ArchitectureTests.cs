@@ -46,7 +46,7 @@ public partial class ArchitectureTests
     }
 
     [Fact]
-    public void Sqlite_vec_is_used_only_inside_the_vector_store()
+    public void Vector_sql_is_used_only_inside_the_vector_stores()
     {
         var offenders = new[] { "DocuMind.Domain", "DocuMind.Application", "DocuMind.Infrastructure", "DocuMind.Web", "DocuMind.Worker" }
             .SelectMany(Sources)
@@ -91,7 +91,7 @@ public partial class ArchitectureTests
         using var context = new DesignTimeFactory().CreateDbContext([]);
         var owned = context.Model.GetEntityTypes().Where(e => typeof(OwnedEntity).IsAssignableFrom(e.ClrType)).ToList();
 
-        Assert.Equal(11, owned.Count);
+        Assert.Equal(12, owned.Count);
         Assert.All(owned, entity =>
         {
             var owner = Assert.Single(entity.GetForeignKeys(), fk => fk.PrincipalEntityType.ClrType == typeof(ApplicationUser));
@@ -116,7 +116,7 @@ public partial class ArchitectureTests
         Assert.Empty(conflicts);
     }
 
-    [GeneratedRegex(@"\bvec0\b|vec_chunks|vec_distance|vec_version|LoadExtension|sqlite_master|\bSqliteCommand\b|\bSqliteTransaction\b|PRAGMA ")]
+    [GeneratedRegex(@"\bvec0\b|vec_chunks|VectorChunks_|VECTOR_DISTANCE|SqlVector|\bSqlCommand\b|vec_distance|vec_version|LoadExtension|sqlite_master|\bSqliteCommand\b|\bSqliteTransaction\b|PRAGMA ")]
     private static partial Regex VectorSql();
 
     [GeneratedRegex(@"FromSql|ExecuteSql|SqlQuery|\bDbCommand\b|CreateCommand\(")]

@@ -89,7 +89,7 @@ public sealed class AiGateway(
     {
         var clock = Stopwatch.StartNew();
         var output = new StringBuilder();
-        long? inputTokens = null, outputTokens = null;
+        long? inputTokens = null, outputTokens = null, firstTextMs = null;
         var succeeded = false;
         try
         {
@@ -104,6 +104,7 @@ public sealed class AiGateway(
                 }
                 if (!string.IsNullOrEmpty(update.Text))
                 {
+                    firstTextMs ??= clock.ElapsedMilliseconds;
                     output.Append(update.Text);
                     yield return update.Text;
                 }
@@ -112,6 +113,8 @@ public sealed class AiGateway(
         }
         finally
         {
+            logger.LogInformation("AI call {Operation} to {Model}: first text after {FirstTextMs} ms, ended after {ElapsedMs} ms, succeeded: {Succeeded}",
+                context.Operation, model.Model, firstTextMs, clock.ElapsedMilliseconds, succeeded);
             // A stopped stream reports no usage, but the tokens were still consumed.
             var billed = succeeded || output.Length > 0;
             await RecordAsync(model, context,

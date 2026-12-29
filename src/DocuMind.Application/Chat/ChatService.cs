@@ -136,7 +136,10 @@ public sealed class ChatService(
             conversation = await db.Conversations.Include(c => c.KnowledgeBases).FirstOrDefaultAsync(c => c.Id == id && c.OwnerId == ownerId, ct)
                 ?? throw new NotFoundException("The conversation");
             history = await LoadHistoryAsync(db, ownerId, id, int.MaxValue, ct);
-            sequence = (await db.ConversationMessages.Where(m => m.ConversationId == id).MaxAsync(m => (int?)m.Sequence, ct) ?? -1) + 1;
+            var last = await db.ConversationMessages.Where(m => m.ConversationId == id).OrderByDescending(m => m.Sequence)
+                .Select(m => new { m.Sequence, m.Role }).FirstOrDefaultAsync(ct);
+            // A last question without an answer is still being answered, for example after a page reload. Its answer needs the next place.
+            sequence = last is null ? 0 : last.Sequence + (last.Role == MessageRole.User ? 2 : 1);
         }
         else
         {
@@ -228,10 +231,12 @@ public sealed class ChatService(
         }
         if (options.CurrentValue.RewriteFollowUps)
         {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(options.CurrentValue.RewriteTimeoutSeconds));
             try
             {
                 // Generous limit: reasoning models spend output tokens before writing anything.
-                var rewritten = await ai.CompleteAsync(turn.Chat, prompts.BuildSearchQuery(turn.Question, turn.History), 1000, new UsageContext(AiOperation.QueryRewrite, turn.ConversationId), ct);
+                var rewritten = await ai.CompleteAsync(turn.Chat, prompts.BuildSearchQuery(turn.Question, turn.History), 1000, new UsageContext(AiOperation.QueryRewrite, turn.ConversationId), limit.Token);
                 rewritten = rewritten.ReplaceLineEndings(" ").Trim().Trim('"');
                 if (rewritten.Length is > 0 and <= 1000)
                 {
@@ -241,6 +246,10 @@ public sealed class ChatService(
             catch (AiProviderException ex)
             {
                 logger.LogWarning(ex, "Could not rewrite the follow-up question; combining it with the previous one instead");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("Rewriting the follow-up question took longer than {Seconds} s; combining it with the previous one instead", options.CurrentValue.RewriteTimeoutSeconds);
             }
         }
         return $"{Text.Truncate(previous, 1000)}\n{turn.Question}";
@@ -291,7 +300,9 @@ public sealed class ChatService(
         {
             throw new NotFoundException("The conversation");
         }
-        var message = await db.ConversationMessages.FirstOrDefaultAsync(m => m.ConversationId == turn.ConversationId && m.Sequence == turn.AnswerSequence, ct);
+        // Only an answer may be replaced. If a question had this place, the unique index would reject the new row.
+        var message = await db.ConversationMessages.FirstOrDefaultAsync(
+            m => m.ConversationId == turn.ConversationId && m.Sequence == turn.AnswerSequence && m.Role == MessageRole.Assistant, ct);
         if (message is null)
         {
             message = new ConversationMessage { OwnerId = turn.OwnerId, ConversationId = turn.ConversationId, Sequence = turn.AnswerSequence, Role = MessageRole.Assistant, Content = "" };

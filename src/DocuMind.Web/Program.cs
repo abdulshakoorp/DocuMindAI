@@ -42,6 +42,7 @@ if (builder.Configuration.GetValue($"{ProcessingOptions.Section}:{nameof(Process
     builder.Services.AddDocumentProcessing();
 }
 builder.Services.AddEmail();
+builder.Services.AddCloudStorage();
 builder.Services.AddMemoryCache();
 builder.Services.AddScoped<PasswordResetService>();
 builder.Services.AddHostedService<DemoSeeder>();
@@ -121,11 +122,32 @@ builder.Services.AddRateLimiter(limiter =>
         ? RateLimitPartition.GetFixedWindowLimiter($"auth:{context.Connection.RemoteIpAddress}",
             _ => new FixedWindowRateLimiterOptions { PermitLimit = Limits(context).SignInAttemptsPerMinute, Window = TimeSpan.FromMinutes(1) })
         : RateLimitPartition.GetNoLimiter("auth:read"));
+    limiter.AddPolicy("cloud-sign-in", context => RateLimitPartition.GetFixedWindowLimiter($"cloud:{Caller(context)}",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = Limits(context).SignInAttemptsPerMinute * 2, Window = TimeSpan.FromMinutes(1) }));
     limiter.AddPolicy("upload", context => RateLimitPartition.GetFixedWindowLimiter($"upload:{Caller(context)}",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = Limits(context).UploadsPerMinute, Window = TimeSpan.FromMinutes(1) }));
 });
 
 var app = builder.Build();
+
+if (args.Contains("--import-sqlite"))
+{
+    // One-off move from SQLite to an empty SQL Server database. The web server is not started.
+    try
+    {
+        foreach (var (table, rows) in await app.Services.ImportSqliteAsync())
+        {
+            Console.WriteLine($"{table,-30} {rows,8}");
+        }
+        Console.WriteLine("Import complete. The SQLite database was not changed.");
+        return 0;
+    }
+    catch (InvalidOperationException ex)
+    {
+        Console.Error.WriteLine($"Nothing was imported. {ex.Message}");
+        return 1;
+    }
+}
 
 // First in line, so that every response carries the security headers, error responses included, and every log line the correlation id.
 app.Use(async (context, next) =>
@@ -185,6 +207,7 @@ app.MapStaticAssets().AllowAnonymous();
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") }).AllowAnonymous();
 app.MapDocumentEndpoints();
+app.MapCloudStorageEndpoints();
 app.MapPost("/account/logout", async (HttpContext context, IAntiforgery antiforgery, SignInManager<ApplicationUser> signIn, IAuditLog audit) =>
 {
     if (!await antiforgery.IsRequestValidAsync(context))

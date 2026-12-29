@@ -1,12 +1,13 @@
 # DocuMind AI
 
-A personal document knowledge assistant. Upload PDF, Word, text and Markdown files, then ask questions in a
+A personal document knowledge assistant. Upload PDF, Word, text and Markdown files from your computer, or import them
+from OneDrive, Google Drive, Dropbox or a web address, then ask questions in a
 ChatGPT-style interface. Answers are streamed, grounded in your documents, and every claim links to the passage it
 came from. If your documents do not cover a question, DocuMind says so instead of guessing.
 
-- **Stack:** .NET 10 (LTS), ASP.NET Core, Blazor Web App, EF Core, SQLite + [sqlite-vec](https://github.com/asg017/sqlite-vec), ASP.NET Core Identity, Serilog.
-- **Runs as:** one process and one data folder. No other service is needed except an AI provider.
-- **Designed for later:** SQL Server + pgvector. The swap is described in the [appendix](#appendix-migration-to-sql-server--pgvector); it is not built.
+- **Stack:** .NET 10 (LTS), ASP.NET Core, Blazor Web App, EF Core, SQL Server 2025 (data and vectors), ASP.NET Core Identity, Serilog.
+- **Runs as:** one process, one database and one data folder. The only other service is an AI provider.
+- **Without SQL Server:** set one option to use a SQLite file with [sqlite-vec](https://github.com/asg017/sqlite-vec) instead. Docker does this by default.
 
 Design decisions and their reasons are in [docs/adr/0001-architecture.md](docs/adr/0001-architecture.md). If you are learning how AI applications work, start with the [learning guide](docs/learning-guide.md), which explains every idea in this project and where it lives in the code.
 
@@ -20,16 +21,31 @@ Design decisions and their reasons are in [docs/adr/0001-architecture.md](docs/a
 6. [Privacy and where your data lives](#privacy-and-where-your-data-lives)
 7. [Security choices](#security-choices)
 8. [Scale: the vector search ceiling](#scale-the-vector-search-ceiling)
-9. [Docker](#docker)
+9. [Docker](#docker), and [hosting in IIS](docs/hosting-iis.md)
 10. [Tests](#tests)
 11. [Architecture notes](#architecture-notes)
 12. [Known limitations](#known-limitations)
-13. [Appendix: Migration to SQL Server + pgvector](#appendix-migration-to-sql-server--pgvector)
+13. [Appendix: Moving from SQLite to SQL Server](#appendix-moving-from-sqlite-to-sql-server)
 
 ## Quick start
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Supported platforms are those sqlite-vec
-ships native binaries for: Windows x64, Linux x64/arm64 (glibc), macOS.
+Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and **SQL Server 2025** or later (the free
+Developer and Express editions are enough) or Azure SQL. Earlier versions have no `vector` type.
+
+Tell the app which server to use. The setting is kept in user secrets, outside the repository. Change `localhost` to
+`localhost\<instance>` for a named instance:
+
+```powershell
+dotnet user-secrets set "Database:ConnectionString" "Server=localhost;Database=DocuMind;Integrated Security=true;TrustServerCertificate=true" --project src/DocuMind.Web
+```
+
+**No SQL Server?** Use SQLite, which needs no connection string (Windows x64, Linux x64/arm64 with glibc, macOS):
+
+```powershell
+dotnet user-secrets set "Database:Provider" "Sqlite" --project src/DocuMind.Web
+```
+
+Then start the app:
 
 ```powershell
 dotnet run --project src/DocuMind.Web
@@ -45,7 +61,8 @@ Open <http://localhost:5217>, then:
    page shows its progress.
 4. **New chat**, and ask a question. Click a citation to see the passage.
 
-The database is created and migrated on first start, in `src/DocuMind.Web/App_Data` (ignored by git).
+The database is created and migrated on first start. Uploaded files, encryption keys and logs go to
+`src/DocuMind.Web/App_Data` (ignored by git).
 
 ### Sample data (optional)
 
@@ -85,11 +102,13 @@ explicit opt-in that allows a private address and plain HTTP; see [Security choi
 | Service | Required | Notes |
 |---|---|---|
 | An AI provider account and API key | Yes | OpenAI, Azure OpenAI, or any OpenAI-compatible endpoint. Needs a chat model; an embedding model is recommended but optional, and may come from a different provider. Each user enters their own key in the app. |
-| A folder or volume for data | Yes | Created automatically. Back it up; it is the whole application state. |
+| SQL Server 2025 or Azure SQL | Unless you use SQLite | Holds all data and vectors. The account needs permission to create the database, or to create tables in an existing one. |
+| A folder or volume for data | Yes | Created automatically. Holds uploaded files and encryption keys (and the database, with SQLite). Back it up **together with the database**. |
 | A TLS reverse proxy | Only if reachable from other machines | The app speaks HTTP and expects HTTPS to be terminated in front of it. |
+| An app registration at OneDrive, Google Drive or Dropbox | Only to import from that service | Free. See [Cloud storage](#cloud-storage). |
 | A PFX certificate | Recommended on Linux/Docker | Encrypts the key ring at rest. See [Security choices](#security-choices). |
 
-No database server, queue, cache or search service is needed.
+No queue, cache, search service or separate vector database is needed.
 
 ## Configuration
 
@@ -98,17 +117,17 @@ Development. **AI keys are not configuration**: they are entered in the app and 
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `Storage:RootPath` | `App_Data` | Folder for the database, uploads, key ring and logs. |
-| `Database:Provider` | `Sqlite` | Only `Sqlite` is implemented. |
-| `Database:ConnectionString` | *(file in the storage root)* | Override the SQLite connection string. |
+| `Storage:RootPath` | `App_Data` | Folder for uploads, key ring and logs, and for the database file with SQLite. |
+| `Database:Provider` | `SqlServer` | `SqlServer` or `Sqlite`. Data and vectors are always in the same database. |
+| `Database:ConnectionString` | *(none)* | Required for SQL Server; must name a database. Keep it out of `appsettings.json` if it contains a password. Optional for SQLite, where it defaults to a file in the storage root. |
 | `Auth:AllowRegistration` | `true` | Set to `false` once your account exists, if others can reach the app. |
 | `Email:Delivery` | `File` | How password reset messages are delivered. `File` saves them in the `outbox` folder; `Smtp` sends them. See [Forgotten passwords](#forgotten-passwords). |
 | `Email:PublicUrl` | *(the address of the request)* | The address people open the app at. Reset links start with it. Required for `Smtp`. |
 | `Email:From` | *(none)* | Sender address. Required for `Smtp`. |
 | `Email:Smtp:Host` / `Port` / `Security` | *(none)* / `587` / `StartTls` | Mail server. `Security` is `StartTls`, `SslOnConnect` or `None`. |
 | `Email:Smtp:Username` / `Password` | *(none)* | Mail server sign-in. Keep the password in user secrets or an environment variable. |
-| `Uploads:MaxFileSizeMb` | `100` | Largest accepted file. |
-| `Uploads:MaxFilesPerSelection` | `20` | Files per drop. |
+| `Uploads:MaxFileSizeMb` | `100` | Largest accepted file. In IIS, raise `maxAllowedContentLength` in `src/DocuMind.Web/web.config` as well. |
+| `Uploads:MaxFilesPerSelection` | `20` | Files per drop, and per import from cloud storage. |
 | `Processing:RunInWebProcess` | `true` | `false` when the separate worker processes documents. |
 | `Processing:MaxConcurrency` | `2` | Documents processed at once. |
 | `Processing:MaxAttempts` | `4` | Tries per job before it fails for good. |
@@ -119,12 +138,24 @@ Development. **AI keys are not configuration**: they are entered in the app and 
 | `Rag:MinSimilarity` | `0.2` | Vector matches below this are ignored. |
 | `Rag:ChunkSizeTokens` / `ChunkOverlapTokens` | `500` / `75` | Chunking. Changing them affects newly processed documents. |
 | `Rag:RewriteFollowUps` | `true` | Rewrite follow-up questions into standalone search queries. |
+| `Rag:RewriteTimeoutSeconds` | `5` | Longest wait for that. After it, the previous and the new question are searched as they are. |
 | `Rag:RequireCitations` | `true` | Replace uncited answers with the "not found" reply. |
 | `Rag:MaxQuestionsPerMinute` | `20` | Per user. |
 | `VectorStore:WarnAtChunkCount` | `50000` | Log a warning above this many vectors. |
-| `Ai:AllowedHosts` | OpenAI, Azure OpenAI and DeepSeek hosts | Hosts that may receive keys and document text. A configured list replaces the default. |
+| `Ai:AllowedHosts` | OpenAI, Azure OpenAI, DeepSeek and Google Gemini hosts | Hosts that may receive keys and document text. A configured list replaces the default. |
 | `Ai:TrustedPrivateHosts` | *(empty)* | `host:port` entries allowed to be private addresses and plain HTTP. |
 | `Ai:TimeoutSeconds` / `Ai:MaxRetries` | `100` / `2` | Per provider call. |
+| `CloudStorage:{service}:ClientId` / `ClientSecret` | *(none)* | App registration for `OneDrive`, `GoogleDrive` or `Dropbox`. Without both, the service is off. Keep the secret in user secrets or an environment variable. |
+| `CloudStorage:OneDrive:Tenant` | `common` | Who may connect: `common` (work and personal accounts), `organizations`, `consumers` or a tenant ID. |
+| `CloudStorage:PublicUrl` | *(the address of the request)* | The address people open the app at. The services send users back to it after sign-in. |
+| `CloudStorage:AllowedHosts` | Microsoft, Google and Dropbox storage hosts | Hosts the app may contact for cloud storage. Separate from `Ai:AllowedHosts`. A configured list replaces the default. |
+| `CloudStorage:TimeoutSeconds` | `60` | Longest wait for an answer, and for the next piece of a file. |
+| `CloudStorage:TestServer` | *(none)* | Replaces the real services with a stand-in on this machine. For tests only. |
+| `LinkImport:Enabled` | `true` | Offer **Import from link**. |
+| `LinkImport:AllowedHosts` | *(empty: every public website)* | Websites that links may lead to, as `host` or `*.host`. |
+| `LinkImport:TrustedPrivateHosts` | *(empty)* | `host:port` entries that may be private addresses and plain HTTP, such as an intranet file server. Every user can then download from them. |
+| `LinkImport:TimeoutSeconds` | `60` | Longest wait for an answer, and for the next piece of a file. |
+| `Uploads:MaxCloudImportsPerMinute` | `60` | Files imported from cloud storage and links, per user. |
 | `RateLimits:*` | `600` / `10` / `60` | Requests, sign-in attempts and uploads per minute, per client. |
 | `Pricing:Models:{model}` | A few OpenAI models | USD per million tokens, for the cost estimate. Prices change; edit them here. |
 | `KeyProtection:CertificatePath` / `CertificatePassword` | *(none)* | PFX that encrypts the key ring. |
@@ -157,6 +188,89 @@ dotnet user-secrets set "Email:Smtp:Password" "<mail password>" --project src/Do
 Outside Development, set the same values as environment variables (`Email__Smtp__Host` and so on). The app refuses
 to start when the SMTP settings are incomplete, so a mistake shows up at once and not on the day a password is
 forgotten. A failed delivery is written to the log; the page shows the same text either way.
+
+### Cloud storage
+
+Documents can come from your computer, from cloud storage, or both, in the same knowledge base. Uploading from the
+computer needs none of the following.
+
+An administrator registers DocuMind once with each service that should be available. After that, each user presses
+**Connect** under **Settings → Cloud storage**, signs in at the service, and selects **Import from cloud** in a
+knowledge base. DocuMind asks for read access only and copies only the files the user selects.
+
+The redirect address must be registered exactly as shown. Replace `http://localhost:5217` with the address people
+use, for example `http://localhost:8080` for Docker or `https://docs.example.com` for a server. The services accept
+plain HTTP only for `localhost`. Behind a reverse proxy, also set `CloudStorage:PublicUrl`.
+
+**OneDrive** (personal and work accounts), in the [Microsoft Entra admin center](https://entra.microsoft.com):
+
+1. **App registrations → New registration.** For the account types, choose any organizational directory and personal
+   Microsoft accounts. Another choice needs a matching `CloudStorage:OneDrive:Tenant`.
+2. Add a redirect URI of type **Web**: `http://localhost:5217/cloud-storage/onedrive/callback`
+3. **API permissions:** the delegated Microsoft Graph permissions `Files.Read`, `User.Read` and `offline_access`.
+4. **Certificates & secrets → New client secret.** Copy its *value*, not its ID, and note when it expires.
+
+```powershell
+dotnet user-secrets set "CloudStorage:OneDrive:ClientId" "<application (client) ID>" --project src/DocuMind.Web
+dotnet user-secrets set "CloudStorage:OneDrive:ClientSecret" "<secret value>" --project src/DocuMind.Web
+```
+
+**Google Drive**, in the [Google Cloud console](https://console.cloud.google.com):
+
+1. Create a project and enable the **Google Drive API**.
+2. Set up the OAuth consent screen with the scope `https://www.googleapis.com/auth/drive.readonly`, and add yourself as a test user.
+3. Create an OAuth client of type **Web application** with the redirect URI `http://localhost:5217/cloud-storage/googledrive/callback`
+
+```powershell
+dotnet user-secrets set "CloudStorage:GoogleDrive:ClientId" "<client ID>" --project src/DocuMind.Web
+dotnet user-secrets set "CloudStorage:GoogleDrive:ClientSecret" "<client secret>" --project src/DocuMind.Web
+```
+
+While the consent screen is in **Testing**, only listed test users can connect, and Google ends each connection after
+7 days, so users have to reconnect. `drive.readonly` is a *restricted* scope: opening the app to the public needs
+Google's verification.
+
+**Dropbox**, in the [App Console](https://www.dropbox.com/developers/apps):
+
+1. **Create app** with scoped access and access type **Full Dropbox**.
+2. **Permissions:** `account_info.read`, `files.metadata.read` and `files.content.read`. Save them before anyone connects.
+3. **Redirect URI:** `http://localhost:5217/cloud-storage/dropbox/callback`
+
+```powershell
+dotnet user-secrets set "CloudStorage:Dropbox:ClientId" "<app key>" --project src/DocuMind.Web
+dotnet user-secrets set "CloudStorage:Dropbox:ClientSecret" "<app secret>" --project src/DocuMind.Web
+```
+
+Restart the app after changing these settings. Outside Development, set them as environment variables
+(`CloudStorage__OneDrive__ClientId` and so on), or in `.env` for Docker. For a Windows server, follow
+[Hosting DocuMind in IIS](docs/hosting-iis.md).
+
+**What to expect when importing**
+
+- The same types and size limit apply as for uploads. Files that cannot be imported are shown with the reason.
+- Google Docs are imported as Word files. Google Sheets and Slides cannot be imported.
+- Importing a file again skips it when it has not changed, and adds a new version when it has. Nothing is updated by itself.
+- One file that fails does not stop the others.
+
+**Trying it without an account.** `tests/DocuMind.FakeCloud` imitates all three services with the files in `samples/`:
+
+```powershell
+dotnet run --project tests/DocuMind.FakeCloud
+```
+
+```powershell
+$env:CloudStorage__TestServer = "http://localhost:5098"; $env:CloudStorage__OneDrive__ClientId = "test-client"; $env:CloudStorage__OneDrive__ClientSecret = "test-secret"; dotnet run --project src/DocuMind.Web
+```
+
+### Import from link
+
+**Import from link** downloads files from web addresses, such as `https://www.example.com/files/report.pdf`. It needs no
+registration. Each address must open the file itself without signing in. Importing the same address again adds a new
+version if the file has changed.
+
+Sharing links from OneDrive, SharePoint and Google Drive are refused, because they open a page and not the file, and
+Microsoft offers no supported way for a server to download them without signing in. Use **Import from cloud**, or
+download the file and upload it.
 
 ## How it works
 
@@ -226,17 +340,18 @@ model. Cost is an *estimate* from `Pricing:Models`; models without a configured 
 
 ## Privacy and where your data lives
 
-Everything is on the machine that runs DocuMind, under `Storage:RootPath` (`App_Data`, or the `/data` volume in
-Docker). Nothing is sent anywhere except to the AI provider you configure and, if you set up SMTP, password reset
-messages to your mail server.
+Everything is in your SQL Server database and under `Storage:RootPath` (`App_Data`, or the `/data` volume in Docker).
+With SQLite the database is the file `documind.db` in that folder. Nothing is sent anywhere except to the AI provider you configure, to the
+cloud storage services you connect, to websites whose links you import and, if you set up SMTP, password reset messages to your mail server.
 
 | Data | Location |
 |---|---|
 | Source files | `files/{user}/{document}/{version}`. Stored names are GUIDs; the original name is in the database. |
-| Extracted text and chunks | `DocumentChunks` table in `documind.db` |
-| Embeddings | `vec_chunks_{dimensions}` tables in the same file |
-| Questions, answers, citations | `Conversations`, `ConversationMessages`, `MessageCitations` in the same file |
-| API keys (encrypted) | `AIProviderConfigurations` in the same file |
+| Extracted text and chunks | `DocumentChunks` table |
+| Embeddings | `VectorChunks_{dimensions}` tables (`vec_chunks_{dimensions}` with SQLite) |
+| Questions, answers, citations | `Conversations`, `ConversationMessages`, `MessageCitations` tables |
+| API keys (encrypted) | `AIProviderConfigurations` table |
+| Cloud storage connections (account name, encrypted refresh token) | `CloudConnections` table. Access tokens are kept in memory only. |
 | Encryption key ring | `keys/` |
 | Logs | `logs/`. They hold ids, sizes and timings, never document text, questions, answers or keys. |
 | Password reset messages (only without a mail server) | `outbox/`. Each holds an email address and a reset link; removed after a day. |
@@ -254,6 +369,15 @@ cannot verify it. The app makes this visible and controllable in these ways:
 - Hosts are allow-listed (`Ai:AllowedHosts`), so content cannot go to an endpoint the operator has not approved.
 - No telemetry or analytics are sent by the app.
 
+**What a cloud storage service learns.** That DocuMind is connected to the account, which folders you open and which
+files you import. Your questions and answers are never sent to it. DocuMind can read the whole drive, because the services offer no
+narrower permission that still allows browsing, but it only lists the folders you open and only copies the files you
+select. An imported file is an ordinary document from then on: its text goes to your AI provider like that of an upload.
+
+**Disconnecting** deletes the stored token. Google Drive and Dropbox are also told to revoke it. Microsoft has no way to
+revoke a single token, so remove DocuMind in your Microsoft account as well if you want the permission itself gone.
+Documents you already imported stay until you delete them.
+
 **Deleting everything for a document.** Press **Delete** on the document. This removes the source file and all its
 versions, its chunks, its vectors and its processing jobs, and blanks the excerpts that earlier answers had quoted
 from it. The answers themselves stay in your chat history until you delete those conversations (**Delete chat**, beside
@@ -269,8 +393,10 @@ machine may be lost or shared.
 |---|---|
 | Sign-in | ASP.NET Core Identity, cookie authentication. Cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, 14-day sliding expiry. Lockout for 10 minutes after 5 failures. Open circuits re-check the security stamp, so a password change ends other sessions. |
 | Password reset | The link carries a signed token that works once and for 60 minutes, and the account's id, not its email address. The page shows the same text whether or not the account exists, and messages are sent in the background so the wait for a mail server does not give it away either. One message per account every 2 minutes. With SMTP, links start with the configured `Email:PublicUrl`, never the request's Host header. The token is kept out of the logs. A reset ends other sessions and clears a lockout. |
-| Isolation | Every query filters by owner id, including the keyword search and the vector search (where the owner is the partition key). Another user's ids return "not found", never "forbidden". |
+| Isolation | Every query filters by owner id, including the keyword search and the vector search (where the owner is the first key of the index). Another user's ids return "not found", never "forbidden". |
 | API keys | Encrypted with ASP.NET Core Data Protection, with the owner's id in the purpose string, so ciphertext moved to another user's row cannot be decrypted. Only the last four characters are ever sent to the browser. Never logged. |
+| Cloud storage | OAuth authorization code flow with PKCE and read-only permissions. The `state` value works once, for 10 minutes, and only for the user and service it was made for. Refresh tokens are encrypted like API keys but with a separate purpose; tokens never reach the browser. Requests go only to `CloudStorage:AllowedHosts` over HTTPS, with the same address checks as AI endpoints; every redirect is checked again and never carries the token. |
+| Links | Users choose the address, so the server must not become a way into its own network. Only HTTPS on port 443 and only public addresses, checked when connecting and again for every redirect (at most 5). No cookies or credentials are sent. Addresses are not logged, and only a fingerprint is stored, because they can contain keys. |
 | Key ring | In `keys/`, outside the database. Protected with DPAPI on Windows. **On Linux and in Docker it is stored unencrypted unless you configure `KeyProtection:CertificatePath`**; the app logs a warning at start-up when it is unprotected. |
 | SSRF | Provider endpoints must be HTTPS and on the host allow-list. The resolved IP is checked again when the socket connects (defeating DNS rebinding); loopback, private, link-local and cloud metadata addresses are refused; redirects are off. `Ai:TrustedPrivateHosts` is the only exception and is empty by default. |
 | CSRF | Antiforgery tokens on every form and on the upload and sign-out endpoints. |
@@ -278,7 +404,7 @@ machine may be lost or shared.
 | Uploads | Extension and content checks, size limit enforced while streaming, server-generated file names. Downloads are sent as attachments in a sandboxed CSP; only PDFs open inline. |
 | Abuse | Rate limits per client for all requests, sign-in, uploads, and questions per user. |
 | Prompt injection | See [Grounding rules](#grounding-rules). |
-| Audit | Sign-ins, password resets, provider changes, uploads and deletions are written to `logs/audit-*.log` with a correlation id. |
+| Audit | Sign-ins, password resets, provider changes, uploads, cloud connections, imports and deletions are written to `logs/audit-*.log` with a correlation id. |
 | Errors | One exception handler. API calls get RFC 9457 problem details; pages get an error page with a correlation id. No stack traces outside Development. |
 
 No secrets are in source or committed configuration. `.env` and `App_Data` are ignored by git.
@@ -289,18 +415,20 @@ configure the key-ring certificate.
 
 ## Scale: the vector search ceiling
 
-sqlite-vec searches by **brute force**: every query compares against every vector the owner has, so search time
-grows linearly with the number of chunks, O(n). There is no approximate index.
+Vector search is **exact**: every question is compared with every vector the owner has, so search time grows linearly
+with the number of chunks, O(n). There is no approximate index.
 
-- Measured on the development machine: about **80 ms for 20,000 vectors of 1,536 dimensions**.
+- Measured on the development machine: about **80 ms for 20,000 vectors**, both on SQL Server (3,072 dimensions) and on
+  sqlite-vec (1,536 dimensions).
 - Practical ceiling: **tens of thousands of chunks per user**. At roughly 500 tokens a chunk, 50,000 chunks is
   about 25 million tokens of text, or several tens of thousands of pages.
 - The app logs a warning when the store passes `VectorStore:WarnAtChunkCount` (default 50,000), and logs the
   current count at every start.
 - The keyword search is also linear, so it does not change the ceiling.
-- SQLite allows one writer at a time. That suits one person; it does not suit many people uploading at once.
+- With SQLite, only one writer can work at a time. That suits one person; it does not suit many people uploading at once.
 
-When you approach these limits, move to SQL Server + pgvector as described in the appendix.
+SQL Server's `vector` type holds at most 1,998 numbers. Longer embeddings, such as the 3,072 of `gemini-embedding-001` and
+`text-embedding-3-large`, are split over several columns and the partial results are added up. The scores are exact.
 
 ## Docker
 
@@ -309,7 +437,9 @@ docker compose up --build
 ```
 
 Then open <http://localhost:8080>. The container listens only on `127.0.0.1`, runs as a non-root user, and keeps
-all state in the `documind-data` volume mounted at `/data`. Copy `.env.example` to `.env` to change the port and
+all state in the `documind-data` volume mounted at `/data`. The image uses **SQLite**, so that one container is enough. To
+use a SQL Server instead, set `DOCUMIND_DB_PROVIDER=SqlServer` and `DOCUMIND_DB_CONNECTION` in `.env`; the container
+cannot use Windows authentication, so the connection string needs a SQL login. Copy `.env.example` to `.env` to change the port and
 other options.
 
 To process documents in a separate container (same image, different entry point):
@@ -319,7 +449,7 @@ docker compose -f docker-compose.yml -f docker-compose.worker.yml up --build
 ```
 
 Both containers share the volume. This works because the queue lives in the database and jobs are claimed with
-leases; it must be a local volume, as SQLite does not work reliably on network file systems.
+leases. With SQLite it must be a local volume, as SQLite does not work reliably on network file systems.
 
 Notes:
 
@@ -327,7 +457,7 @@ Notes:
 - Health: `GET /health/live` and `GET /health/ready` (database and vector store). The compose health check runs
   `dotnet DocuMind.Web.dll --health-check`, because the image has no `curl`.
 - Mount a PFX and set `DOCUMIND_KEY_CERT_PATH` / `DOCUMIND_KEY_CERT_PASSWORD` to encrypt the key ring.
-- Back up by stopping the containers and copying the volume. `keys/` must be kept with `documind.db`, or stored
+- Back up by stopping the containers and copying the volume. `keys/` must be kept with the database, or stored
   API keys can no longer be decrypted and have to be entered again.
 
 Without Docker, the worker runs the same way:
@@ -346,21 +476,29 @@ dotnet run --project src/DocuMind.Worker
 dotnet test --solution DocuMind.slnx
 ```
 
-276 tests; no network access or API key is needed.
+426 tests; no network access or API key is needed. They use SQLite, and the SQL Server tests are skipped unless you name a
+server. They create databases named `DocuMindTest_*` there and drop them at the end:
+
+```powershell
+$env:DOCUMIND_TEST_SQLSERVER = "Server=localhost;Integrated Security=true;TrustServerCertificate=true"
+```
+
+Set `$env:DOCUMIND_TEST_PROVIDER = "SqlServer"` as well to run the whole integration suite on SQL Server.
 
 | Project | What it covers |
 |---|---|
-| `tests/DocuMind.UnitTests` (144) | Chunking, citation parsing, grounding, keyword ranking (BM25), cost estimates, format handlers (including corrupt and mislabelled files), Markdown sanitising, endpoint policy, mail settings, and architecture rules. |
-| `tests/DocuMind.IntegrationTests` (132) | Real services on a temporary SQLite database: sign-in, password reset (by file and over SMTP to a stand-in mail server), CSRF, security headers, upload, indexing, retries, restart recovery, deletion, retrieval, keyword-only mode, chat, citations, cross-user access, prompt injection, invalid keys, timeouts, empty retrieval, large documents, duplicates. |
+| `tests/DocuMind.UnitTests` (166) | Chunking, citation parsing, grounding, keyword ranking (BM25), cost estimates, format handlers (including corrupt and mislabelled files), Markdown sanitising, endpoint policy, mail and cloud storage settings, and architecture rules. |
+| `tests/DocuMind.IntegrationTests` (260) | Real services on a temporary database: sign-in, password reset (by file and over SMTP to a stand-in mail server), CSRF, security headers, upload, indexing, retries, restart recovery, deletion, retrieval, keyword-only mode, chat, citations, cross-user access, prompt injection, invalid keys, timeouts, empty retrieval, large documents, duplicates, the import from SQLite, and cloud storage: connecting, token renewal, browsing and importing for all three services, and import from links, including addresses that must be refused. |
 
 The AI provider is replaced in two ways: an in-memory `IAiClientFactory` for most tests, and the FakeOpenAI server
-for tests of the real OpenAI adapter over HTTP.
+for tests of the real OpenAI adapter over HTTP. The cloud storage services are replaced by the FakeCloud server, which the
+real adapters call over HTTP.
 
-`VectorStoreContractTests` is an abstract suite that defines what every vector store must do. `SqliteVecVectorStoreTests`
-runs it today; a `PgVectorVectorStoreTests` subclass needs only to override `CreateStoreAsync`.
+`VectorStoreContractTests` is an abstract suite that defines what every vector store must do. It runs against both
+`SqlServerVectorStore` and `SqliteVecVectorStore`; a new store needs only a subclass that overrides `CreateStoreAsync`.
 
-`ArchitectureTests` fail the build if a layer references a database provider it should not, or if sqlite-vec is
-touched outside `SqliteVecVectorStore`.
+`ArchitectureTests` fail the build if a layer references a database provider it should not, or if vector SQL is used
+outside the vector stores.
 
 ## Architecture notes
 
@@ -368,11 +506,11 @@ touched outside `SqliteVecVectorStore`.
 src/
   DocuMind.Domain          Entities and enums. No dependencies.
   DocuMind.Application     Use cases and ports (IVectorStore, IAppDbContext, IFileStorage, IAiClientFactory, ...).
-  DocuMind.Infrastructure  Adapters: EF Core + SQLite, sqlite-vec, file storage, OpenAI, format handlers, workers.
+  DocuMind.Infrastructure  Adapters: EF Core, SQL Server and SQLite with their vector stores, file storage, OpenAI, format handlers, workers.
   DocuMind.Web             Blazor UI, sign-in, upload/download endpoints, composition root.
   DocuMind.Worker          Optional separate host for document processing.
 tests/
-  DocuMind.UnitTests, DocuMind.IntegrationTests, DocuMind.FakeOpenAI
+  DocuMind.UnitTests, DocuMind.IntegrationTests, DocuMind.FakeOpenAI, DocuMind.FakeCloud
 ```
 
 - **Every persistence touchpoint is behind an abstraction.** Application code sees `IAppDbContext` (provider-neutral
@@ -380,15 +518,16 @@ tests/
   in exactly one method, `AddPersistence` in
   [DependencyInjection.cs](src/DocuMind.Infrastructure/DependencyInjection.cs).
 - **`IVectorStore`** offers upsert, delete by document, search (top-K with a mandatory owner, knowledge-base and
-  model filter), count and health check. `SqliteVecVectorStore` keeps one `vec0` table per embedding dimension,
-  partitioned by owner, and loads the extension on every connection.
-- **SQLite** runs in WAL mode with a busy timeout. Contexts are short-lived; writes are batched in short transactions.
+  model filter), count and health check. Both stores keep one table per embedding dimension inside the application
+  database, so a document and its vectors are saved or removed together.
+- **SQL Server** databases are created with read-committed snapshot isolation, and **SQLite** runs in WAL mode, so reading
+  never waits for a document that is being indexed. Contexts are short-lived; writes are batched in short transactions.
 - **Background work** uses a database queue with leases, heartbeats and fencing rather than Hangfire or Quartz:
   one job type did not justify another dependency and schema.
 - **Blazor** runs in interactive server mode, so chat streaming needs no separate API. Sign-in pages are static
   server-rendered forms, because cookies can only be set on a normal HTTP response.
 - **Extending:** a new file format is one `IDocumentFormatHandler`; a new provider type is a case in
-  `OpenAiClientFactory` or a second `IAiClientFactory`.
+  `OpenAiClientFactory` or a second `IAiClientFactory`; a new cloud storage service is one `ICloudStorageProvider`.
 
 ### Third-party packages
 
@@ -396,7 +535,7 @@ Microsoft packages are used wherever one exists. The others, and why:
 
 | Package | Why |
 |---|---|
-| `sqlite-vec` | Required by the brief. Pre-release (`0.1.7-alpha`). |
+| `sqlite-vec` | Vector search in SQLite. Pre-release (`0.1.7-alpha`). SQL Server needs no extension. |
 | `OpenAI` (official SDK) via `Microsoft.Extensions.AI.OpenAI` | The provider's own client behind Microsoft's abstraction. |
 | `PdfPig` | PDF text with page numbers. Managed code, Apache-2.0, no native dependencies. |
 | `DocumentFormat.OpenXml` | Microsoft's library for DOCX. |
@@ -408,7 +547,7 @@ Microsoft packages are used wherever one exists. The others, and why:
 
 ## Known limitations
 
-- **sqlite-vec is pre-release.** The contract tests and the readiness health check exist to catch a regression when
+- **sqlite-vec is pre-release** (SQLite only). The contract tests and the readiness health check exist to catch a regression when
   it is upgraded.
 - **Prompt injection is reduced, not eliminated.** A model can still *quote* misleading text from a document, with
   a citation pointing at it. The defences ensure it cannot act, cannot invent a source, and cannot reach another
@@ -416,190 +555,52 @@ Microsoft packages are used wherever one exists. The others, and why:
 - **Scanned PDFs** without a text layer produce no text and fail with a clear message. OCR is out of scope.
 - **Not verified here:** the Docker image was not built on the development machine (no Docker daemon), and no call
   was made to the real OpenAI service (no key). The OpenAI adapter is tested over HTTP against the stand-in server.
+  Likewise, OneDrive, Google Drive and Dropbox were tested only against a stand-in server written from their documentation,
+  not with real accounts.
+- **Cloud storage:** imports run while the knowledge base page is open; leaving it stops the files that have not started.
+  Files that others have shared with you are not listed. There is no automatic synchronisation. Token renewal is coordinated within one
+  web process, so several web servers would need shared coordination.
+- **OneDrive downloads change on 1 April 2027:** Microsoft [starts removing](https://devblogs.microsoft.com/microsoft365dev/pre-authenticated-tempauth-urls-are-retiring-move-to-microsoft-entra-id-tokens-before-april-1-2027/)
+  the temporary download addresses. DocuMind also accepts the file sent directly, which is the announced replacement, but
+  that could only be tested against the stand-in server. Try an import after that date.
 - **Cost figures are estimates** from a price table you maintain.
-- Out of scope for this version, with interfaces left open: SQL Server + pgvector, collections, team sharing,
+- Out of scope for this version, with interfaces left open: collections, team sharing,
   feedback buttons, OCR, retention rules, multilingual tuning, a central AI account.
 
 ---
 
-## Appendix: Migration to SQL Server + pgvector
+## Appendix: Moving from SQLite to SQL Server
 
-Target: application data in **SQL Server**, vectors in **PostgreSQL with pgvector**. Source files and the key ring
-stay on disk. Domain, Application, Web and Worker do not change. Estimated effort for one developer: 4–6 days.
+The import copies accounts, encrypted API keys, cloud storage connections, knowledge bases, documents, chats, usage records and vectors into an
+**empty** SQL Server database. Vectors are copied, not recomputed, so there is no embedding cost. The SQLite file is
+only read.
 
-| Changes | Stays the same |
-|---|---|
-| One new `case` in `AddPersistence` | Entities, EF configurations, all services |
-| A migrations assembly for SQL Server | Ingestion, retrieval, chat, deletion code |
-| `PgVectorVectorStore : IVectorStore` | `VectorStoreContractTests` (run against the new store) |
-| Configuration, and a one-off data copy | Files on disk, key ring |
+1. Stop the app, and the worker if you use it.
+2. Set `Database:Provider` to `SqlServer` and `Database:ConnectionString` as in the [Quick start](#quick-start). The
+   database is created if it does not exist.
+3. Run the import with the same `Storage:RootPath` as before:
 
-### 1. Provision
+   ```powershell
+   dotnet run --project src/DocuMind.Web -- --import-sqlite
+   ```
 
-- SQL Server 2019 or later (or Azure SQL). Create an empty database and turn on `READ_COMMITTED_SNAPSHOT`.
-- PostgreSQL 15 or later with pgvector 0.8 or later. In the target database: `CREATE EXTENSION IF NOT EXISTS vector;`
+   It prints the number of rows copied into each table. Everything happens in one transaction, so a failed import
+   leaves the SQL Server database empty.
+4. Start the app.
 
-### 2. Add packages
+**Keep `App_Data`.** `files/` holds the uploaded documents and `keys/` decrypts the API keys and cloud storage tokens; both are still used. Once
+you are satisfied, `documind.db` and its `-wal` and `-shm` files can be archived or deleted.
 
-In `Directory.Packages.props`, add `Microsoft.EntityFrameworkCore.SqlServer` (same version as the other EF Core
-packages), `Npgsql` and `Pgvector`. Reference all three from `DocuMind.Infrastructure.csproj`.
+To go back, set `Database:Provider` to `Sqlite`. Changes made on SQL Server in the meantime are not copied back.
 
-### 3. Add configuration
+### Changing the schema
 
-Add `ConnectionString` to `VectorStoreOptions` in
-[InfrastructureOptions.cs](src/DocuMind.Infrastructure/InfrastructureOptions.cs). Supply both connection strings
-as environment variables or secrets, never in committed files:
-
-```
-Database__Provider=SqlServer
-Database__ConnectionString=Server=...;Database=DocuMind;...
-VectorStore__ConnectionString=Host=...;Database=documind_vectors;...
-```
-
-### 4. Create the SQL Server migrations
-
-Migrations record provider column types, so the SQLite ones in `Persistence/Migrations/Sqlite` cannot be reused.
-They are regenerated from the same model.
+Each provider has its own migrations, so a change to the model needs two:
 
 ```powershell
-dotnet new classlib -o src/DocuMind.Migrations.SqlServer
+dotnet ef migrations add <Name> --context AppDbContext --project src/DocuMind.Infrastructure --startup-project src/DocuMind.Web --output-dir Persistence/Migrations/Sqlite
 ```
 
 ```powershell
-dotnet sln DocuMind.slnx add src/DocuMind.Migrations.SqlServer
+dotnet ef migrations add <Name> --context SqlServerAppDbContext --project src/DocuMind.Infrastructure --startup-project src/DocuMind.Web --output-dir Persistence/Migrations/SqlServer
 ```
-
-```powershell
-dotnet add src/DocuMind.Migrations.SqlServer reference src/DocuMind.Infrastructure
-```
-
-Add `Microsoft.EntityFrameworkCore.Design` to that project, and a design-time factory in it:
-
-```csharp
-internal sealed class SqlServerDesignTimeFactory : IDesignTimeDbContextFactory<AppDbContext>
-{
-    public AppDbContext CreateDbContext(string[] args) =>
-        new(new DbContextOptionsBuilder<AppDbContext>()
-            .UseSqlServer("Server=.;Database=design-time", x => x.MigrationsAssembly("DocuMind.Migrations.SqlServer"))
-            .Options, TimeProvider.System);
-}
-```
-
-Then generate:
-
-```powershell
-dotnet ef migrations add InitialCreate --project src/DocuMind.Migrations.SqlServer --startup-project src/DocuMind.Migrations.SqlServer
-```
-
-Review the result. Expected differences from SQLite: GUIDs become `uniqueidentifier`, dates `datetime2`,
-unbounded text `nvarchar(max)`. The model was written to avoid the usual blockers, and unit tests enforce this:
-no `DateTimeOffset`, no `rowversion`, money as integers, and no table reachable by two cascade paths.
-
-### 5. Implement `PgVectorVectorStore`
-
-Create `src/DocuMind.Infrastructure/Vectors/PgVectorVectorStore.cs` implementing the five methods of
-[IVectorStore](src/DocuMind.Application/Abstractions/IVectorStore.cs). Like the SQLite store, it creates its own
-tables on demand, one per embedding dimension:
-
-```sql
-CREATE TABLE IF NOT EXISTS chunk_vectors_1536 (
-    chunk_id          uuid PRIMARY KEY,
-    owner_id          uuid NOT NULL,
-    knowledge_base_id uuid NOT NULL,
-    document_id       uuid NOT NULL,
-    index_run_id      uuid NOT NULL,
-    embedding_model   text NOT NULL,
-    embedding         vector(1536) NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_chunk_vectors_1536_owner ON chunk_vectors_1536 (owner_id, knowledge_base_id);
-CREATE INDEX IF NOT EXISTS ix_chunk_vectors_1536_document ON chunk_vectors_1536 (owner_id, document_id);
-CREATE INDEX IF NOT EXISTS ix_chunk_vectors_1536_hnsw ON chunk_vectors_1536 USING hnsw (embedding vector_cosine_ops);
-```
-
-| Method | Implementation |
-|---|---|
-| `UpsertAsync` | `INSERT ... ON CONFLICT (chunk_id) DO UPDATE`, batched. |
-| `DeleteByDocumentAsync` | `DELETE ... WHERE owner_id = @o AND document_id = @d`, plus `index_run_id = @r` or `<> @r` for `IndexRunScope`. Return the row count. |
-| `SearchAsync` | `SELECT chunk_id, 1 - (embedding <=> @q) AS score, ... WHERE owner_id = @o AND knowledge_base_id = ANY(@kbs) AND embedding_model = @m ORDER BY embedding <=> @q LIMIT @k` |
-| `CountByDocumentAsync` | `SELECT count(*) ...` |
-| `CheckHealthAsync` | `SELECT extversion FROM pg_extension WHERE extname = 'vector'`, plus a total count. |
-
-Points that the contract tests will hold you to:
-
-- **Score is cosine similarity**, higher is closer. pgvector's `<=>` is cosine *distance*, hence `1 - distance`.
-- **The owner, knowledge-base and model filters are mandatory** and applied in the query, never afterwards.
-- **Ignore the `DbTransaction` argument.** It belongs to SQL Server. Callers do not rely on it: writes are
-  idempotent per index run and deletion is resumable, so a crash between the two databases is repaired by the
-  existing maintenance sweep.
-- **Filtered HNSW searches can return fewer than K rows.** Run `SET LOCAL hnsw.iterative_scan = strict_order` in
-  the search transaction.
-- **HNSW indexes on `vector` support up to 2,000 dimensions.** For `text-embedding-3-large` (3,072) store or index
-  as `halfvec`, or request 1,536 dimensions from the model.
-
-### 6. Register the provider
-
-Add the case to `AddPersistence` in [DependencyInjection.cs](src/DocuMind.Infrastructure/DependencyInjection.cs):
-
-```csharp
-case "SqlServer":
-    services.AddDbContextFactory<AppDbContext>((p, options) => options.UseSqlServer(
-        p.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString,
-        sql => sql.MigrationsAssembly("DocuMind.Migrations.SqlServer").EnableRetryOnFailure()));
-    services.AddSingleton<IVectorStore, PgVectorVectorStore>();
-    break;
-```
-
-Reference `DocuMind.Migrations.SqlServer` from `DocuMind.Web` and `DocuMind.Worker` so the assembly is deployed.
-Nothing else is registered differently: `DatabaseInitializer` already applies migrations and checks the vector
-store at start-up through the abstractions.
-
-### 7. Test
-
-- Add `PgVectorVectorStoreTests : VectorStoreContractTests` overriding `CreateStoreAsync`, pointed at a test
-  PostgreSQL (for example with Testcontainers). All 13 contract tests must pass unchanged.
-- Run the integration suite against SQL Server. `TestApp.CreateAsync` accepts configuration overrides, so the
-  provider and both connection strings can be passed there.
-- Update `ArchitectureTests` so `Npgsql` is allowed only in `Infrastructure/Vectors` and
-  `Microsoft.EntityFrameworkCore.SqlServer` only in the composition code.
-- Check keyword search: `LIKE` follows the SQL Server collation. Use a case-insensitive collation to match
-  today's behaviour.
-
-### 8. Copy the data
-
-Write this as a small console project that references Infrastructure; it is run once.
-
-1. Stop the web app and the worker. Back up the whole data folder.
-2. Start the new configuration once against the empty SQL Server database so the migrations run, then stop it.
-3. **Application tables.** Open the SQLite database and the SQL Server database with the same `AppDbContext` model.
-   Read each table with `AsNoTracking()` and insert in batches, in this order so foreign keys are satisfied:
-   `ApplicationUsers`, `AspNetRoles`, the other `AspNet*` tables, `AIProviderConfigurations`, `KnowledgeBases`,
-   `Documents`, `DocumentVersions`, `DocumentChunks`, `DocumentProcessingJobs`, `Conversations`,
-   `ConversationKnowledgeBases`, `ConversationMessages`, `MessageCitations`, `AIUsageLogs`, `ApplicationSettings`.
-   Ids are GUIDs generated by the application, so they are copied as they are.
-4. **Vectors.** For each `vec_chunks_{n}` table in the SQLite file, read `chunk_id, owner_id, knowledge_base_id,
-   document_id, index_run_id, embedding_model, embedding` (the embedding is a little-endian `float32` blob) and
-   pass the rows to `PgVectorVectorStore.UpsertAsync`. Vectors are copied, not recomputed, so there is no
-   embedding cost. The fallback, if you prefer not to write this step, is to press **Reprocess** on each document,
-   which costs the embeddings again.
-5. **Files and key ring.** Leave `files/` and `keys/` where they are and keep `Storage:RootPath` pointing at them.
-   The key ring must be kept: without it, stored API keys cannot be decrypted and must be entered again.
-6. **Verify.** Row counts per table must match. The count in each `chunk_vectors_{n}` table must equal the count
-   in the matching `vec_chunks_{n}` table and the number of `DocumentChunks` whose run is the document's active run.
-
-### 9. Cut over
-
-1. Set `Database__Provider=SqlServer` and the two connection strings.
-2. Start the app and check `GET /health/ready`.
-3. Sign in, ask a question whose answer you know, open a citation, upload a small document, then delete it and
-   confirm its rows are gone from both databases.
-4. **Rollback** is a configuration change: remove the three settings and restart. The SQLite file is untouched by
-   the copy. Anything created after the cut-over exists only in the new databases.
-
-### What you gain, and what changes operationally
-
-- Approximate (HNSW) vector search, so query time no longer grows linearly with the number of chunks.
-- Many concurrent writers, and web and worker hosts on different machines (move `files/` to shared storage or
-  implement `IFileStorage` for blob storage at the same time).
-- Chunks and vectors no longer share a transaction. The index-run and resumable-delete design already assumes
-  this, so no application code changes, but a crash can leave orphaned vectors until the maintenance sweep runs.
-- Two databases to back up, in addition to the files and key ring.
